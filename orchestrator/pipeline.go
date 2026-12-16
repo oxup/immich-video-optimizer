@@ -29,6 +29,8 @@ type Pipeline struct {
 
 	runMu     sync.Mutex
 	isRunning bool
+	children  []*Pipeline
+	accountID string
 }
 
 func NewPipeline(cfg *config.Config) (*Pipeline, error) {
@@ -41,6 +43,7 @@ func NewPipelineWithBinaries(cfg *config.Config, binaries *engine.BinaryManager)
 		cfg = config.DefaultConfig()
 	}
 	copyCfg := *cfg
+	copyCfg.APIKeys = append([]string(nil), cfg.APIKeys...)
 	client := immich.NewClient(copyCfg.URL, copyCfg.APIKey)
 	client.SetMaxRetries(copyCfg.MaxRetries)
 	if binaries == nil {
@@ -66,15 +69,16 @@ func NewPipelineWithBinaries(cfg *config.Config, binaries *engine.BinaryManager)
 			}
 		}
 	}
-	return &Pipeline{
+	p := &Pipeline{
 		cfg:      &copyCfg,
 		client:   client,
 		binaries: binaries,
 		encoder:  encoder,
 		tempDir:  tempDir,
-	}, nil
+	}
+	p.configureAccounts(copyCfg)
+	return p, nil
 }
-
 
 func (p *Pipeline) UpdateConfig(cfg *config.Config) {
 	if p == nil {
@@ -84,11 +88,13 @@ func (p *Pipeline) UpdateConfig(cfg *config.Config) {
 		cfg = config.DefaultConfig()
 	}
 	copyCfg := *cfg
+	copyCfg.APIKeys = append([]string(nil), cfg.APIKeys...)
 	p.cfgMu.Lock()
 	defer p.cfgMu.Unlock()
 	p.cfg = &copyCfg
 	p.client = immich.NewClient(copyCfg.URL, copyCfg.APIKey)
 	p.client.SetMaxRetries(copyCfg.MaxRetries)
+	p.configureAccounts(copyCfg)
 }
 
 func (p *Pipeline) Config() *config.Config {
@@ -101,6 +107,7 @@ func (p *Pipeline) Config() *config.Config {
 		return nil
 	}
 	copyCfg := *p.cfg
+	copyCfg.APIKeys = append([]string(nil), p.cfg.APIKeys...)
 	return &copyCfg
 }
 
@@ -112,6 +119,9 @@ func (p *Pipeline) ScanVideosWithContext(ctx context.Context, mode string, thres
 	if p == nil {
 		return nil, errors.New("pipeline is nil")
 	}
+	if children := p.accounts(); len(children) > 0 {
+		return p.scanAccounts(ctx, children, mode, threshold)
+	}
 	cfg := p.Config()
 	client := p.Client()
 	if client == nil {
@@ -120,15 +130,25 @@ func (p *Pipeline) ScanVideosWithContext(ctx context.Context, mode string, thres
 	opts := immich.ScanOptions{}
 	if cfg != nil {
 		opts.ExcludeOptimized = cfg.ExcludeOptimized
+		opts.IncludeArchived = cfg.IncludeArchived
 		opts.DateAfter = cfg.DateAfter
 		opts.DateBefore = cfg.DateBefore
 	}
-	return client.ScanVideosWithOptions(ctx, mode, threshold, opts)
+	result, err := client.ScanVideosWithOptions(ctx, mode, threshold, opts)
+	if err == nil {
+		for i := range result.Videos {
+			result.Videos[i].AccountID = p.scope()
+		}
+	}
+	return result, err
 }
 
 func (p *Pipeline) ValidateConnection() error {
 	if p == nil {
 		return errors.New("pipeline is nil")
+	}
+	if children := p.accounts(); len(children) > 0 {
+		return validateAccounts(context.Background(), children)
 	}
 	client := p.Client()
 	if client == nil {
@@ -158,6 +178,9 @@ func (p *Pipeline) Encoder() string {
 func (p *Pipeline) CleanDryRunAlbum() {
 	if p == nil {
 		return
+	}
+	for _, child := range p.accounts() {
+		child.CleanDryRunAlbum()
 	}
 	p.dryRunMu.Lock()
 	albumID := p.dryRunAlbumID
@@ -197,6 +220,10 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 	if p == nil {
 		return
 	}
+	if children := p.accounts(); len(children) > 0 {
+		p.runAccountJobs(ctx, children, videos, ch, false)
+		return
+	}
 
 	emit := func(msg interface{}) bool { return emitOnContext(ctx, ch, msg) }
 
@@ -227,7 +254,11 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 
 	emit(PipelineStartMsg{Total: len(videos)})
 
-	sess, _ := state.LoadSession()
+	sess, err := p.LoadSession()
+	if err != nil {
+		emit(PipelineDoneMsg{Err: err})
+		return
+	}
 	var albumID string
 	if sess != nil && sess.TrackingAlbumID != "" {
 		albumID = sess.TrackingAlbumID
@@ -254,6 +285,7 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 	if sess == nil {
 		timestamp := time.Now().Format("20060102-150405")
 		sess = &state.Session{
+			AccountID:       p.scope(),
 			SessionID:       timestamp,
 			Date:            time.Now(),
 			TrackingAlbumID: albumID,
@@ -278,6 +310,8 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 			DeviceAssetID: v.DeviceAssetID,
 			DeviceID:      v.DeviceID,
 			IsFavorite:    v.IsFavorite,
+			AccountID:     p.scope(),
+			Visibility:    v.Visibility,
 		})
 	}
 	_ = state.SaveSession(sess)
@@ -293,7 +327,7 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 
 	if len(pendingVideos) == 0 {
 		if sess.PendingCount() == 0 && sess.FailedCount() == 0 {
-			_ = state.ClearSession()
+			_ = p.ClearSession()
 		}
 		p.renameAlbumToCompleted(albumID)
 		emit(PipelineDoneMsg{TotalSavedBytes: sess.GetTotalSavedBytes()})
@@ -313,7 +347,7 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 			return
 		}
 		if sess.PendingCount() == 0 && sess.FailedCount() == 0 {
-			_ = state.ClearSession()
+			_ = p.ClearSession()
 		}
 		p.renameAlbumToCompleted(albumID)
 		emit(PipelineDoneMsg{TotalSavedBytes: sess.GetTotalSavedBytes()})
@@ -405,7 +439,7 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 	}
 
 	if sess.PendingCount() == 0 && sess.FailedCount() == 0 {
-		_ = state.ClearSession()
+		_ = p.ClearSession()
 	}
 
 	p.renameAlbumToCompleted(albumID)

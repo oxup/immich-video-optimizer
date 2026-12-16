@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -79,7 +78,7 @@ func (p *Pipeline) startDownloader(ctx context.Context, pendingVideos []immich.A
 			}
 
 			emit(PipelineStageMsg{Stage: "downloading", VideoName: v.OriginalFileName, VideoID: v.ID})
-			origPath := filepath.Join(p.tempDir, fmt.Sprintf("orig_%s.mp4", v.ID))
+			origPath := p.assetTempPath("orig", v.ID)
 			item := NewWorkItem(v, origPath)
 
 			if client == nil {
@@ -161,7 +160,7 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 					VideoName: item.Asset.OriginalFileName,
 				})
 
-				transcodedPath := filepath.Join(p.tempDir, fmt.Sprintf("opt_%s.mp4", item.Asset.ID))
+				transcodedPath := p.assetTempPath("opt", item.Asset.ID)
 				item.TranscodedPath = transcodedPath
 
 				cfg := p.Config()
@@ -366,6 +365,7 @@ func (p *Pipeline) runUploader(ctx context.Context, uploadQueue <-chan *WorkItem
 			continue
 		}
 		isFavorite := item.Asset.IsFavorite || origAsset.IsFavorite
+		item.Asset.Visibility = origAsset.Visibility
 
 		emit(PipelineStageMsg{Stage: "uploading", VideoName: item.Asset.OriginalFileName, VideoID: item.Asset.ID})
 

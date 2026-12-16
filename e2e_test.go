@@ -124,6 +124,7 @@ func TestE2EWorkflow(t *testing.T) {
 
 	// 2. Setup isolated Config directory
 	tempDir := t.TempDir()
+	t.Chdir(tempDir)
 
 	// Save test config
 	cfg := &config.Config{

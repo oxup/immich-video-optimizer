@@ -43,7 +43,7 @@ func (m *AppModel) viewConnectionSetup() string {
 	}
 
 	b.WriteString(renderInput("Immich Server URL", m.urlInput, m.setupFocus == 0))
-	b.WriteString(renderInput("Immich API Key / Token", m.tokenInput, m.setupFocus == 1))
+	b.WriteString(renderInput("Immich API Keys / Tokens (comma-separated)", m.tokenInput, m.setupFocus == 1))
 
 	btn := "[ Connect & Test Server ]"
 	if m.setupFocus == 2 {
@@ -79,7 +79,7 @@ func (m *AppModel) updateConnectionSetup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.submitConnectionSetup()
 
 	case "q", "esc":
-		if m.cfg.URL != "" && m.cfg.APIKey != "" {
+		if m.cfg.URL != "" && len(m.cfg.Tokens()) > 0 {
 			m.state = ViewScanPrompt
 			return m, nil
 		}
@@ -131,7 +131,20 @@ func (m *AppModel) submitConnectionSetup() (tea.Model, tea.Cmd) {
 	}
 
 	m.cfg.URL = url
-	m.cfg.APIKey = key
+	wasList := len(m.cfg.APIKeys) > 0
+	m.cfg.APIKeys = strings.Split(key, ",")
+	keys := m.cfg.Tokens()
+	if len(keys) == 0 {
+		m.connectionError = "Immich API Key cannot be empty."
+		return m, nil
+	}
+	if len(keys) == 1 && !wasList {
+		m.cfg.APIKey = keys[0]
+		m.cfg.APIKeys = nil
+	} else {
+		m.cfg.APIKey = ""
+		m.cfg.APIKeys = keys
+	}
 	m.pipeline.UpdateConfig(m.cfg)
 
 	m.state = ViewTestingConnection

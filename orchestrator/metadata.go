@@ -45,6 +45,12 @@ func (p *Pipeline) transferAssetMetadata(ctx context.Context, origAsset *immich.
 	if client == nil {
 		return fmt.Errorf("client unavailable")
 	}
+	if origAsset.Visibility == "archive" {
+		if err := client.SetAssetVisibilityWithContext(ctx, newAssetID, "archive"); err != nil {
+			logger.Error("Failed to preserve archived status for replacement %s: %v", newAssetID, err)
+			return fmt.Errorf("failed to preserve archived status; original asset preserved: %w", err)
+		}
+	}
 	var albumTransferErr error
 	seenAlbums := make(map[string]bool)
 	for _, alb := range origAlbums {

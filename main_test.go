@@ -18,6 +18,7 @@ func TestMain(m *testing.M) {
 
 func TestConfigOverwrite(t *testing.T) {
 	tempDir := t.TempDir()
+	t.Chdir(tempDir)
 	t.Setenv("HOME", tempDir)
 
 	cfg := &config.Config{

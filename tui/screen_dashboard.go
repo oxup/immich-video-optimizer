@@ -32,12 +32,7 @@ func (m *AppModel) viewDashboard() string {
 		b.WriteString(fmt.Sprintf("  🔎 %s: %s\n", styles.Value.Render("Probing"), m.probingStatus))
 	}
 
-	numEncoders := m.cfg.ConcurrentEncoders
-	if numEncoders <= 0 {
-		numEncoders = 1
-	} else if numEncoders > 2 {
-		numEncoders = 2
-	}
+	numEncoders := m.cfg.EncoderWorkers() * max(1, len(m.cfg.Tokens()))
 
 	if numEncoders > 1 {
 		for wID := 1; wID <= numEncoders; wID++ {

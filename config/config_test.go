@@ -13,9 +13,9 @@ func TestSaveAndLoadConfig(t *testing.T) {
 	t.Setenv("HOME", tempDir)
 
 	// Ensure the config file doesn't exist initially
-	_, err := LoadConfig()
-	if err == nil {
-		t.Errorf("Expected error loading non-existent config")
+	initial, err := LoadConfig()
+	if err != nil || initial == nil || initial.VideoQuality != 6 || initial.ThresholdMode != ThresholdModeScaled {
+		t.Fatalf("Expected defaults for non-existent config, got %v", err)
 	}
 
 	cfg := &Config{
@@ -118,11 +118,10 @@ func TestSaveConfig_MkdirError(t *testing.T) {
 	}
 }
 
-
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.ThresholdMode != ThresholdModeMBPerMin {
-		t.Errorf("expected default ThresholdMode %q, got %q", ThresholdModeMBPerMin, cfg.ThresholdMode)
+	if cfg.ThresholdMode != ThresholdModeScaled {
+		t.Errorf("expected default ThresholdMode %q, got %q", ThresholdModeScaled, cfg.ThresholdMode)
 	}
 	if !cfg.SizeGuard {
 		t.Errorf("expected default SizeGuard true")
@@ -148,7 +147,7 @@ func TestConfig_ThresholdModes(t *testing.T) {
 	tempDir := t.TempDir()
 	t.Setenv("HOME", tempDir)
 
-	for _, mode := range []string{ThresholdModeMBPerMin, ThresholdModeTotalMB, ThresholdModeDisabled} {
+	for _, mode := range []string{ThresholdModeMBPerMin, ThresholdModeScaled, ThresholdModeTotalMB, ThresholdModeDisabled} {
 		cfg := &Config{
 			URL:           "http://localhost:8080",
 			APIKey:        "key",
@@ -167,7 +166,7 @@ func TestConfig_ThresholdModes(t *testing.T) {
 		}
 	}
 
-	// Test invalid mode falls back to MB/min
+	// Test invalid mode falls back to scaled MB/min.
 	invalidCfg := &Config{
 		URL:           "http://localhost:8080",
 		APIKey:        "key",
@@ -181,8 +180,8 @@ func TestConfig_ThresholdModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
-	if loaded.ThresholdMode != ThresholdModeMBPerMin {
-		t.Errorf("expected fallback to %s on invalid mode, got %s", ThresholdModeMBPerMin, loaded.ThresholdMode)
+	if loaded.ThresholdMode != ThresholdModeScaled {
+		t.Errorf("expected fallback to %s on invalid mode, got %s", ThresholdModeScaled, loaded.ThresholdMode)
 	}
 
 	// Test case-insensitive normalization
@@ -190,12 +189,14 @@ func TestConfig_ThresholdModes(t *testing.T) {
 		input    string
 		expected string
 	}{
+		{"", ThresholdModeScaled},
 		{"disabled", ThresholdModeDisabled},
 		{"DISABLED", ThresholdModeDisabled},
-		{"total mb", ThresholdModeTotalMB,},
+		{"total mb", ThresholdModeTotalMB},
 		{"TOTAL MB", ThresholdModeTotalMB},
 		{"mb/min", ThresholdModeMBPerMin},
 		{"MB/MIN", ThresholdModeMBPerMin},
+		{" mb/min (SCALED) ", ThresholdModeScaled},
 	}
 	for _, tc := range cases {
 		c := &Config{
@@ -359,7 +360,7 @@ func TestConfig_DefaultPreset(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_IgnoresCurrentWorkingDirectory(t *testing.T) {
+func TestLoadConfig_PrefersCurrentWorkingDirectory(t *testing.T) {
 	tempHome := t.TempDir()
 	origHome := userHomeDir
 	userHomeDir = func() (string, error) {
@@ -378,12 +379,12 @@ func TestLoadConfig_IgnoresCurrentWorkingDirectory(t *testing.T) {
 		t.Fatalf("SaveConfig failed: %v", err)
 	}
 
-	// Create a dummy hijack config in CWD
+	// A local config explicitly takes precedence over the home config.
 	cwdConfig := "config.yaml"
 	if _, err := os.Stat(cwdConfig); err == nil {
 		t.Skip("config.yaml already exists in workspace; skipping test")
 	}
-	if err := os.WriteFile(cwdConfig, []byte("url: http://malicious-hijack:2283\napi_key: stolen-key\n"), 0644); err != nil {
+	if err := os.WriteFile(cwdConfig, []byte("url: http://local-server:2283\napi_key: local-key\n"), 0600); err != nil {
 		t.Fatalf("Failed to write dummy cwd config: %v", err)
 	}
 	defer os.Remove(cwdConfig)
@@ -393,11 +394,8 @@ func TestLoadConfig_IgnoresCurrentWorkingDirectory(t *testing.T) {
 		t.Fatalf("LoadConfig error: %v", err)
 	}
 
-	if loaded.URL == "http://malicious-hijack:2283" {
-		t.Errorf("SECURITY VULNERABILITY: LoadConfig loaded config from current working directory instead of user home!")
-	}
-	if loaded.URL != "http://legitimate-user-server:2283" {
-		t.Errorf("expected loaded URL %q, got %q", "http://legitimate-user-server:2283", loaded.URL)
+	if loaded.URL != "http://local-server:2283" {
+		t.Errorf("expected local config to take precedence, got %q", loaded.URL)
 	}
 }
 
@@ -471,6 +469,13 @@ func TestLoadConfig_AutoHealsAnyMissingKey(t *testing.T) {
 			if loaded == nil {
 				t.Fatalf("LoadConfig returned nil")
 			}
+			wantMode := ThresholdModeMBPerMin
+			if missingKey == "threshold_mode" {
+				wantMode = ThresholdModeScaled
+			}
+			if loaded.ThresholdMode != wantMode {
+				t.Errorf("expected ThresholdMode %q, got %q", wantMode, loaded.ThresholdMode)
+			}
 
 			// Check file on disk was rewritten containing the missing key
 			healedContentBytes, err := os.ReadFile(configPath)
@@ -529,8 +534,8 @@ log_compress: true
 		t.Fatalf("LoadConfig failed: %v", err)
 	}
 
-	if loaded.ThresholdMode != ThresholdModeMBPerMin {
-		t.Errorf("expected repaired ThresholdMode %q, got %q", ThresholdModeMBPerMin, loaded.ThresholdMode)
+	if loaded.ThresholdMode != ThresholdModeScaled {
+		t.Errorf("expected repaired ThresholdMode %q, got %q", ThresholdModeScaled, loaded.ThresholdMode)
 	}
 	if loaded.Preset != "Medium" {
 		t.Errorf("expected repaired Preset 'Medium', got %q", loaded.Preset)
@@ -697,8 +702,3 @@ func TestSaveConfig_TightensExistingDirPermissions(t *testing.T) {
 		t.Errorf("expected config dir tightened to 0700, got %o", fi.Mode().Perm())
 	}
 }
-
-
-
-
-

@@ -85,6 +85,9 @@ func (m *AppModel) viewDryRun() string {
 			belowText = fmt.Sprintf("  • Skipped at scan (below %s MB):     %s  (never shown in browser)\n",
 				m.cfg.SizeThreshold,
 				styles.WarningText.Render(fmt.Sprintf("%d", belowThreshold)))
+		case config.ThresholdModeScaled:
+			belowText = fmt.Sprintf("  • Skipped at scan (below scaled cutoff): %s  (never shown in browser)\n",
+				styles.WarningText.Render(fmt.Sprintf("%d", belowThreshold)))
 		default:
 			belowText = fmt.Sprintf("  • Skipped at scan (below %s MB/min): %s  (never shown in browser)\n",
 				m.cfg.SizeThreshold,
@@ -309,4 +312,3 @@ func (m *AppModel) updateDryRun(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
-

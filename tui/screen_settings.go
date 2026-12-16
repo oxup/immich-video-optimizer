@@ -116,15 +116,12 @@ func (m *AppModel) viewSettings() string {
 	case 1:
 		// Tab 1: Filtering
 		// Row 0 — Threshold Mode
-		modeStr := m.cfg.ThresholdMode
-		if modeStr == "" {
-			modeStr = config.ThresholdModeMBPerMin
-		}
 		writeRow(0,
 			"Threshold Mode:      ",
-			modeStr+"  ← / → / [Space / Enter] to change  [MB/min, Total MB, Disabled]",
+			m.cfg.ThresholdMode+"  ← / → / [Space / Enter] to change",
 			"Strategy used to filter videos before optimization.\n"+
-				"  • MB/min   — Filters videos by bitrate density (skips low-bitrate videos)\n"+
+				"  • MB/min (scaled) — Default; scales the Full HD cutoff by resolution\n"+
+				"  • MB/min   — Uses the same bitrate cutoff at every resolution\n"+
 				"  • Total MB — Filters videos by total file size threshold\n"+
 				"  • Disabled — Includes all videos without any size/density filtering",
 		)
@@ -136,6 +133,10 @@ func (m *AppModel) viewSettings() string {
 			"  this threshold are skipped entirely (e.g. 100 MB/min).\n" +
 			"  Filters out low-bitrate videos regardless of video duration."
 		switch m.cfg.ThresholdMode {
+		case config.ThresholdModeScaled:
+			thresholdLabel = "Full HD Reference:    "
+			threshDesc = "Cutoff at 1920x1080 (or 1080x1920), scaled for other source sizes.\n" +
+				"  Videos with missing metadata are kept and marked Not evaluated."
 		case config.ThresholdModeDisabled:
 			thresholdLabel = "Threshold:           "
 			thresholdDisplay = "Disabled (All videos scanned)"
@@ -693,8 +694,14 @@ func (m *AppModel) switchSettingsTab(newTab int) {
 	}
 }
 
+var thresholdModes = [...]string{
+	config.ThresholdModeScaled,
+	config.ThresholdModeMBPerMin,
+	config.ThresholdModeTotalMB,
+	config.ThresholdModeDisabled,
+}
+
 func (m *AppModel) handleSettingsOptionChange(dir int) {
-	thresholdModes := []string{config.ThresholdModeMBPerMin, config.ThresholdModeTotalMB, config.ThresholdModeDisabled}
 	retryOptions := []int{0, 1, 2, 3, 5}
 
 	switch m.settingsTab {
@@ -776,7 +783,6 @@ func (m *AppModel) handleSettingsOptionChange(dir int) {
 }
 
 func (m *AppModel) handleSettingsOptionToggle() (tea.Model, tea.Cmd) {
-	thresholdModes := []string{config.ThresholdModeMBPerMin, config.ThresholdModeTotalMB, config.ThresholdModeDisabled}
 	retryOptions := []int{0, 1, 2, 3, 5}
 
 	switch m.settingsTab {
@@ -804,14 +810,7 @@ func (m *AppModel) handleSettingsOptionToggle() (tea.Model, tea.Cmd) {
 	case 1: // Filtering
 		switch m.settingCursor {
 		case 0: // Threshold Mode
-			currIdx := 0
-			for i, mode := range thresholdModes {
-				if mode == m.cfg.ThresholdMode {
-					currIdx = i
-					break
-				}
-			}
-			m.cfg.ThresholdMode = thresholdModes[(currIdx+1)%len(thresholdModes)]
+			m.handleSettingsOptionChange(1)
 		case 1: // Threshold Value
 			if m.cfg.ThresholdMode != config.ThresholdModeDisabled {
 				return m, m.thresholdInput.Focus()
@@ -1098,4 +1097,3 @@ func truncateString(s string, maxLen int) string {
 	}
 	return string(result) + "..."
 }
-

@@ -82,6 +82,10 @@ func (p *Pipeline) RunDryRun(ctx context.Context, videos []immich.Asset, ch chan
 	if p == nil {
 		return
 	}
+	if children := p.accounts(); len(children) > 0 {
+		p.runAccountJobs(ctx, children, videos, ch, true)
+		return
+	}
 
 	emit := func(msg interface{}) bool { return emitOnContext(ctx, ch, msg) }
 

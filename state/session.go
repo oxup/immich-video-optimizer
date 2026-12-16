@@ -2,8 +2,10 @@ package state
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,10 +34,13 @@ type VideoState struct {
 	DeviceAssetID string      `json:"device_asset_id,omitempty"`
 	DeviceID      string      `json:"device_id,omitempty"`
 	IsFavorite    bool        `json:"is_favorite,omitempty"`
+	AccountID     string      `json:"account_id,omitempty"`
+	Visibility    string      `json:"visibility,omitempty"`
 }
 
 type Session struct {
 	mu              sync.RWMutex
+	AccountID       string                 `json:"account_id,omitempty"`
 	SessionID       string                 `json:"session_id"`
 	Date            time.Time              `json:"date"`
 	TrackingAlbumID string                 `json:"tracking_album_id"`
@@ -44,7 +49,7 @@ type Session struct {
 	TotalSavedBytes int64                  `json:"total_saved_bytes"`
 }
 
-func GetSessionFilePath() (string, error) {
+func GetSessionFilePath(accountIDs ...string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -54,11 +59,19 @@ func GetSessionFilePath() (string, error) {
 		return "", err
 	}
 	_ = os.Chmod(dir, 0700)
-	return filepath.Join(dir, "session.json"), nil
+	name := "session.json"
+	if len(accountIDs) > 0 && accountIDs[0] != "" {
+		id := accountIDs[0]
+		if len(id) != 64 || strings.Trim(id, "0123456789abcdef") != "" {
+			return "", fmt.Errorf("invalid session account ID")
+		}
+		name = "session-" + id + ".json"
+	}
+	return filepath.Join(dir, name), nil
 }
 
-func LoadSession() (*Session, error) {
-	path, err := GetSessionFilePath()
+func LoadSession(accountIDs ...string) (*Session, error) {
+	path, err := GetSessionFilePath(accountIDs...)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +100,7 @@ func SaveSession(session *Session) error {
 		return ClearSession()
 	}
 
-	path, err := GetSessionFilePath()
+	path, err := GetSessionFilePath(session.AccountID)
 	if err != nil {
 		return err
 	}
@@ -129,8 +142,8 @@ func SaveSession(session *Session) error {
 	return os.Rename(tmpName, path)
 }
 
-func ClearSession() error {
-	path, err := GetSessionFilePath()
+func ClearSession(accountIDs ...string) error {
+	path, err := GetSessionFilePath(accountIDs...)
 	if err != nil {
 		return err
 	}

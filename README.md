@@ -7,13 +7,15 @@ A terminal client for [Immich](https://immich.app/) that drastically reduces sto
 ## ✨ Features
 
 - **Hardware Acceleration:** Native support for Apple Silicon & Intel (`hevc_videotoolbox`), NVIDIA (`hevc_nvenc`), and Intel Linux (`hevc_vaapi`), with automatic CPU fallback (`libx265`).
+- **Multiple Users:** Scan and optimize multiple users concurrently with separate API keys, tracking albums, and resume state.
+- **Archived Videos:** Includes archived videos and preserves their archived status on replacement.
 - **Full Metadata & State Preservation:** Preserves camera make/model, original shooting dates, GPS coordinates, original filenames, user album memberships, tags, stack membership, and favorite status.
 - **Smart Filtering & Remote Probing:** Filter scans by bitrate density (`MB/min`), total file size, or date range (`YYYY-MM-DD`). Automatically detects and skips existing HEVC videos remotely without downloading them.
 - **External Library Safety:** Automatically excludes read-only and external library assets from scans to protect external storage mounts.
 - **Incremental Scans (Tagging):** Tags replaced videos (`immich-optimizer`) so previously optimized videos can be skipped on future scans.
 - **Dry Run & Size Guard:** Preview estimated space savings before encoding. If a re-encoded video ends up larger than the original, replacement is skipped automatically.
 - **Adjustable Quality:** 1–10 quality slider ranging from High Compression (~70–80% savings) to Visually Lossless (~15–20% savings), plus custom FFmpeg flags support.
-- **Low-Footprint & Resumable:** Downloads, transcodes, and streams uploads in parallel while keeping at most 2 temporary videos on disk. Pause anytime and resume later where you left off.
+- **Low-Footprint & Resumable:** Downloads, transcodes, and streams uploads in parallel using bounded per-user queues. Pause anytime and resume later where you left off.
 - **Timestamped Gzip Log Rotation:** Automatically rotates logs when they exceed 10 MB and archives them to compressed `.log.gz` files to save disk space.
 - **Universal Config Auto-Healing:** Automatically restores missing or deleted config items with defaults and repairs invalid settings on startup.
 
@@ -33,6 +35,7 @@ A terminal client for [Immich](https://immich.app/) that drastically reduces sto
   - [Step 4: Dry Run & Savings Preview](#step-4-dry-run--savings-preview)
   - [Step 5: Run Batch Optimization](#step-5-run-batch-optimization)
   - [CLI Flags](#cli-flags)
+  - [Headless Mode](#headless-mode)
 - [Configuration](#configuration)
   - [Configuration File Locations](#configuration-file-locations)
   - [Annotated `config.yaml` Reference](#annotated-configyaml-reference)
@@ -145,16 +148,19 @@ Credentials are saved securely in your local configuration file.
 
 ### Step 2: Scan & Filter Candidates
 The optimizer queries your Immich library and filters videos based on your settings:
-- **Bitrate Density (`MB/min`):** Catch high-bitrate clips (defaults to `100 MB/min`).
+- **Resolution-scaled Bitrate (`MB/min (scaled)`, default):** Use `size_threshold` (default `100`) as a Full HD reference. For example, `25` means 25 MB/min at 1920×1080 (or 1080×1920), about 13.6 at 720p, and 70.7 at 4K. The cutoff is the reference multiplied by `max(0.25, (source_pixels / 2073600)^0.75)`. Both bitrate modes measure the whole file in MiB/min.
+- **Fixed Bitrate (`MB/min`):** Use the same cutoff at every resolution. Existing configurations that explicitly use `MB/min` stay in fixed mode until changed.
 - **Total Size (`Total MB`):** Target files above a fixed size threshold.
 - **Date Range:** Focus on older or newer footage (`YYYY-MM-DD`).
 - **Smart Remote Probing:** Existing HEVC/H.265 videos are probed remotely and skipped without being downloaded.
 - **Tag Exclusion:** Previously processed videos tagged with `immich-optimizer` are skipped automatically.
 
+The scaled filter keeps videos with missing size, duration, or dimensions and labels them **Not evaluated**. After each scaled scan, the optimizer automatically asks Immich to refresh metadata for these assets via [`POST /api/assets/jobs`](https://api.immich.app/endpoints/assets/runAssetJobs) (`name: "refresh-metadata"`). It does not wait for the jobs; once Immich has processed them, the next scan evaluates the videos normally. The API key needs the `job.create` permission. If the request fails, the scan still completes and the summary shows a warning. A refresh may still leave values unavailable if Immich cannot extract them, in which case the video stays **Not evaluated**.
+
 ### Step 3: Configure Settings
 Press `s` to open the Settings screen at any time:
 - **Encoding Tab:** Adjust Video Quality (1–10 slider), Preset (Medium, Fast, Slow), Resolution (Original, 1080p, 720p), and Size Guard.
-- **Filtering Tab:** Switch threshold modes, adjust size threshold, enable/disable HEVC skipping, or set date filters.
+- **Filtering Tab (`2`):** Select **Threshold Mode** and use the arrow keys to switch modes. You can also adjust the threshold, exclude previously optimized videos, or set date filters.
 - **Pipeline Tab:** Adjust parallel encoders (1 or 2), toggle asset prefetching, network retry count, and logging level (`INFO` or `DEBUG`).
 - **Advanced Tab:** Supply custom FFmpeg parameters and preview generated command lines live.
 
@@ -180,6 +186,17 @@ Press `Enter` to start optimization:
 |---|---|---|
 | `--config` | `-c` | Open connection setup directly to reconfigure Immich URL or API key |
 | `--version` | `-v` | Print version information and check for new GitHub releases |
+| `--headless` | — | Scan once and optimize all candidates without a terminal UI or confirmation |
+
+### Headless Mode
+
+```sh
+./immich-video-optimizer --headless
+```
+
+An existing [`config.yaml`](#configuration-file-locations) with `url` and either `api_key` or `api_keys` is required. `--headless` takes no additional parameters and cannot be combined with `--config` or `--version`. Filters (`threshold_mode`, `size_threshold`, date range, archived and previously optimized videos), encoding options, and replacement safeguards all come from the same configuration as the interactive app.
+
+This is a live run, not a dry run: it automatically processes every candidate returned by the scan and replaces originals after verifying the uploads. Keep a backup and don't run overlapping headless or interactive optimization jobs. For cron or a service, set the working directory to the directory containing the intended `config.yaml`. Each invocation prints a plain-text summary and exits `0` on success (including no candidates), `1` on a configuration, scan or optimization error or interruption, and `2` on invalid CLI usage.
 
 ---
 
@@ -187,12 +204,43 @@ Press `Enter` to start optimization:
 
 ### Configuration File Locations
 
-The configuration file is automatically created and maintained in your user profile:
+The app loads the first available `config.yaml` in this order:
+
+1. The current working directory (for example, the project root).
+2. The directory containing the executable (resolved through symlinks).
+3. Your user profile, using the paths below.
+
+Settings changes and automatic repairs are written back to the file that was loaded. If none exists, the app uses defaults and creates the user-profile file when settings are saved. An unreadable or malformed selected file stops startup rather than silently switching configurations. Only launch from directories whose local configuration you trust.
 
 | Operating System | Path |
 |---|---|
 | **macOS & Linux** | `~/.config/immich-video-optimizer/config.yaml` |
 | **Windows** | `%USERPROFILE%\.config\immich-video-optimizer\config.yaml` |
+
+Edit the file while the app is closed, then restart. API keys are stored in plain text with owner-only file permissions on macOS/Linux; local config files are Git-ignored. Resume state and logs remain under the user-profile directory even when configuration is local.
+
+### Multiple Users
+
+Use one API key per user on the same Immich server:
+
+```yaml
+url: "https://immich.example.com"
+api_keys:
+  - "first-users-api-key"
+  - "second-users-api-key"
+```
+
+When nonempty, `api_keys` takes precedence over the legacy `api_key`. All configured users are validated, scanned, and processed concurrently, without a user-selection step. Duplicate keys are deduplicated; different keys belonging to the same user are rejected. The connection form also accepts comma-separated keys.
+
+Encoding/filter settings are shared. `concurrent_encoders` applies **per user**, so two users with one encoder each run two encodes simultaneously. Progress and browser entries are labeled by user number. Each user gets their own tracking albums, credential-scoped temporary filenames, and `session-<hash>.json` resume file; keys are not stored in these session files. Keep the same server URL and keys to resume. Changing a key starts a separate session. The legacy `api_key` configuration continues to use `session.json`; finish or clear a legacy session before switching to `api_keys`. A legacy session is not automatically migrated.
+
+### Archived Videos
+
+`include_archived: true` (default) explicitly scans both `timeline` and `archive` visibility. Set it to `false` to scan only timeline videos. Hidden/locked assets, Live Photo components, trash, external libraries, and other users' assets are not candidates.
+
+For an archived original, the app uploads its replacement with `visibility: archive`, then explicitly applies and reads back that visibility before deleting the original. If the archive update or verification fails, the original is kept and the replacement is rolled back. Existing album memberships are preserved and a per-user tracking album is maintained; no manual re-import or re-archiving is needed. This uses Immich's `visibility` API (as supported by Immich 2.x/3.x); legacy `isArchived`-only servers are not supported.
+
+API keys need permission to search/read/download/upload/update/delete assets and manage the albums/tags/stacks used by the optimizer. The scaled MB/min mode also uses `job.create` to queue metadata refreshes. Test a small selection and keep an independent backup before processing irreplaceable videos.
 
 ### Annotated `config.yaml` Reference
 
@@ -202,12 +250,14 @@ Here is a full `config.yaml` reference with all supported keys and their default
 # Immich Server Connection
 url: "http://192.168.1.100:2283"
 api_key: "your-api-key-here"
+api_keys: []                   # Optional list of user keys; overrides api_key when nonempty
 
 # Filtering & Candidate Selection
-threshold_mode: "MB/min"       # Filter mode: "MB/min", "Total MB", or "Disabled"
-size_threshold: "100"          # Bitrate density threshold (MB/min) or total file size (MB)
+threshold_mode: "MB/min (scaled)" # Default; also accepts "MB/min", "Total MB", or "Disabled"
+size_threshold: "100"          # Rate cutoff (Full HD reference in scaled mode) or total file size
 skip_hevc: true                # Skip assets already encoded in HEVC/H.265
 exclude_optimized: true        # Exclude videos already tagged with 'immich-optimizer'
+include_archived: true         # Also scan archived videos and preserve archive visibility
 date_after: ""                 # Only optimize videos shot on or after (YYYY-MM-DD)
 date_before: ""                # Only optimize videos shot on or before (YYYY-MM-DD)
 
@@ -219,7 +269,7 @@ size_guard: true               # Abort replacement if transcoded file is larger 
 custom_ffmpeg_flags: ""        # Optional custom FFmpeg flags (e.g. "-tune grain -color_primaries bt709")
 
 # Concurrency & Network
-concurrent_encoders: 1         # Number of parallel transcoding workers (1 recommended for HW encoders)
+concurrent_encoders: 1         # Parallel workers PER USER (1 recommended for HW encoders; max 2)
 enable_prefetch: true          # Download the next video in background while current transcode runs
 max_retries: 2                 # Retry attempts with exponential backoff for network operations
 
@@ -242,7 +292,7 @@ log_compress: true             # Compress rotated logs with gzip to save disk sp
 
 ### Log File Locations
 
-All application logs are stored alongside your configuration in:
+All application logs are stored in the user-profile directory (even with a local configuration):
 
 | File | Description |
 |---|---|
@@ -300,6 +350,7 @@ Your media is protected through a multi-stage validation pipeline:
    - The new asset is verified to exist on Immich.
    - All original user album memberships are restored to the new asset.
    - Favorite status, descriptions, and tags are transferred.
+   - Archived replacements have their archived visibility applied and verified.
 4. **Failure Abort:** If any step fails or network drops occur, the original video is never deleted, and temporary files are cleaned up.
 5. **External Library Protection:** External and read-only libraries are automatically excluded from scans to protect shared or mounted volumes.
 

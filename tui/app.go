@@ -38,7 +38,6 @@ const (
 	ViewSummary
 )
 
-
 // Async messages
 type ConnectionTestedMsg struct {
 	Err error
@@ -80,7 +79,6 @@ func scanVideosCmd(ctx context.Context, pipeline *orchestrator.Pipeline, mode st
 	}
 }
 
-
 func waitForPipeline(ch chan interface{}) tea.Cmd {
 	return func() tea.Msg {
 		msg, ok := <-ch
@@ -108,7 +106,6 @@ func waitForDryRun(ch chan interface{}) tea.Cmd {
 		return msg
 	}
 }
-
 
 func logFailure(msg string) {
 	logger.Error("%s", msg)
@@ -151,49 +148,49 @@ type AppModel struct {
 	isSearching    bool
 
 	// Settings
-	settingsTab     int // 0: Encoding, 1: Filtering, 2: Pipeline & Network
-	settingCursor   int
-	resolutions     []string
-	thresholdInput  textinput.Model // typeable threshold in Settings
-	dateAfterInput  textinput.Model // Start Date (After) in Settings
-	dateBeforeInput textinput.Model // End Date (Before) in Settings
-	dateError       string          // inline validation error for date inputs
+	settingsTab      int // 0: Encoding, 1: Filtering, 2: Pipeline & Network
+	settingCursor    int
+	resolutions      []string
+	thresholdInput   textinput.Model // typeable threshold in Settings
+	dateAfterInput   textinput.Model // Start Date (After) in Settings
+	dateBeforeInput  textinput.Model // End Date (Before) in Settings
+	dateError        string          // inline validation error for date inputs
 	customFlagsInput textinput.Model // Custom FFmpeg flags in Settings (Tab 3: Advanced)
 	customFlagsError string          // inline validation error for custom flags
 
 	// Dashboard
-	ctx                     context.Context
-	cancelCtx               context.CancelFunc
-	pipelineChan            chan interface{}
-	overallProgress         progress.Model
-	logMessages             []string
-	totalVideos             int
-	processedVideos         int
-	skippedCount            int
-	failedCount             int
-	totalSavedBytes         int64
-	currentVideoID          string
-	currentVideoName        string
+	ctx                      context.Context
+	cancelCtx                context.CancelFunc
+	pipelineChan             chan interface{}
+	overallProgress          progress.Model
+	logMessages              []string
+	totalVideos              int
+	processedVideos          int
+	skippedCount             int
+	failedCount              int
+	totalSavedBytes          int64
+	currentVideoID           string
+	currentVideoName         string
 	currentVideoOriginalSize int64
-	currentVideoResolution  string
-	currentDownloadName     string
-	currentTranscodeName    string
-	currentMetadataName     string
-	currentUploadName       string
-	currentFinalizeName     string
-	currentTranscodeTime    string
-	probingStatus           string
-	fps                     float64
-	speed                   string
-	transcodedVideos        []transcodedVideo // tracks each successfully transcoded video with space saved
-	failedVideos            []failureEntry    // tracks each failed video with its error message
-	skippedVideos           []skippedVideo    // tracks each skipped video with its reason
+	currentVideoResolution   string
+	currentDownloadName      string
+	currentTranscodeName     string
+	currentMetadataName      string
+	currentUploadName        string
+	currentFinalizeName      string
+	currentTranscodeTime     string
+	probingStatus            string
+	fps                      float64
+	speed                    string
+	transcodedVideos         []transcodedVideo // tracks each successfully transcoded video with space saved
+	failedVideos             []failureEntry    // tracks each failed video with its error message
+	skippedVideos            []skippedVideo    // tracks each skipped video with its reason
 
 	// Scan
-	scanCancel        context.CancelFunc
-	scanSeq           int
+	scanCancel context.CancelFunc
+	scanSeq    int
 
-	pulseFrame        int
+	pulseFrame int
 
 	// Dry Run
 	dryRunChan        chan interface{}
@@ -303,13 +300,16 @@ func NewAppModel(cfg *config.Config, pipeline *orchestrator.Pipeline, opts ...Op
 		MaxBackups: cfg.LogMaxBackups,
 		Compress:   cfg.LogCompress,
 	})
-	sess, _ := state.LoadSession()
+	sess, sessionErr := pipeline.LoadSession()
+	if sessionErr != nil {
+		logger.Error("Failed to load saved session: %v", sessionErr)
+	}
 
 	// Initial State:
 	// If URL or APIKey is missing, start at ViewConnectionSetup.
 	// Otherwise, start at ViewTestingConnection to verify credentials first.
 	initialState := ViewTestingConnection
-	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+	if strings.TrimSpace(cfg.URL) == "" || len(cfg.Tokens()) == 0 {
 		initialState = ViewConnectionSetup
 	}
 
@@ -321,11 +321,11 @@ func NewAppModel(cfg *config.Config, pipeline *orchestrator.Pipeline, opts ...Op
 	ui.Width = 50
 
 	ti := textinput.New()
-	ti.Placeholder = "Your Immich API Key"
-	ti.SetValue(cfg.APIKey)
+	ti.Placeholder = "Immich API keys, separated by commas"
+	ti.SetValue(strings.Join(cfg.Tokens(), ", "))
 	ti.EchoMode = textinput.EchoPassword
 	ti.EchoCharacter = '•'
-	ti.CharLimit = 256
+	ti.CharLimit = 4096
 	ti.Width = 50
 
 	if initialState == ViewConnectionSetup {
@@ -333,6 +333,7 @@ func NewAppModel(cfg *config.Config, pipeline *orchestrator.Pipeline, opts ...Op
 	}
 
 	// Threshold input used in Settings
+	cfg.ThresholdMode = config.NormalizeThresholdMode(cfg.ThresholdMode)
 	if cfg.SizeThreshold == "" {
 		cfg.SizeThreshold = "100"
 	}
@@ -389,20 +390,20 @@ func NewAppModel(cfg *config.Config, pipeline *orchestrator.Pipeline, opts ...Op
 	op := progress.New(progress.WithDefaultGradient())
 
 	m := &AppModel{
-		state:          initialState,
-		cfg:            cfg,
-		session:        sess,
-		pipeline:       pipeline,
-		urlInput:       ui,
-		tokenInput:     ti,
-		thresholdInput: thi,
-		dateAfterInput: dai,
-		dateBeforeInput: dbi,
-		customFlagsInput: cfi,
-		setupFocus:     0,
-		table:          t,
-		searchInput:    si,
-		selectedVideos: make(map[string]bool),
+		state:             initialState,
+		cfg:               cfg,
+		session:           sess,
+		pipeline:          pipeline,
+		urlInput:          ui,
+		tokenInput:        ti,
+		thresholdInput:    thi,
+		dateAfterInput:    dai,
+		dateBeforeInput:   dbi,
+		customFlagsInput:  cfi,
+		setupFocus:        0,
+		table:             t,
+		searchInput:       si,
+		selectedVideos:    make(map[string]bool),
 		resolutions:       []string{"Original", "4K", "1440p", "1080p", "720p"},
 		overallProgress:   op,
 		transcoderWorkers: make(map[int]*TranscoderWorkerStatus),
@@ -458,7 +459,12 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		_ = config.SaveConfig(m.cfg)
 
 		// Connected successfully! Check if a paused session exists
-		sess, _ := state.LoadSession()
+		sess, err := m.pipeline.LoadSession()
+		if err != nil {
+			m.scanError = fmt.Sprintf("Cannot load saved session: %v", err)
+			m.state = ViewScanPrompt
+			return m, nil
+		}
 		if sess != nil && sess.PendingCount() > 0 {
 			m.session = sess
 			m.state = ViewResumePrompt
@@ -492,6 +498,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, v := range m.videos {
 			m.selectedVideos[v.ID] = true
 		}
+		m.resizeTable(m.width, m.height)
 		m.updateTable()
 		m.state = ViewBrowser
 		return m, nil
@@ -513,6 +520,11 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case orchestrator.DryRunCompleteMsg:
 		if m.state == ViewDryRun {
+			if msg.Err != nil {
+				m.scanError = fmt.Sprintf("Dry run failed: %v", msg.Err)
+				m.state = ViewScanPrompt
+				return m, nil
+			}
 			m.dryRunToProcess = msg.ToProcess
 			m.dryRunHEVC = msg.HEVCSkipped
 			m.dryRunProbeFailed = msg.ProbeFailed
@@ -528,12 +540,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case orchestrator.PipelineStartMsg:
 		m.totalVideos = msg.Total
 		m.processedVideos = 0
-		encCount := m.cfg.ConcurrentEncoders
-		if encCount <= 0 {
-			encCount = 1
-		} else if encCount > 2 {
-			encCount = 2
-		}
+		encCount := m.cfg.EncoderWorkers() * max(1, len(m.cfg.Tokens()))
 		m.transcoderWorkers = make(map[int]*TranscoderWorkerStatus)
 		for i := 1; i <= encCount; i++ {
 			m.transcoderWorkers[i] = &TranscoderWorkerStatus{
@@ -800,9 +807,20 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, waitForPipeline(m.pipelineChan))
 
 	case orchestrator.PipelineDoneMsg:
+		if msg.Err != nil {
+			m.scanError = fmt.Sprintf("Optimization stopped: %v", msg.Err)
+			m.addLog(m.scanError)
+			m.state = ViewScanPrompt
+			return m, nil
+		}
 		if msg.Paused {
 			// User pressed Q — reload fresh session state from disk so counts are accurate
-			sess, _ := state.LoadSession()
+			sess, err := m.pipeline.LoadSession()
+			if err != nil {
+				m.scanError = fmt.Sprintf("Cannot load saved session: %v", err)
+				m.state = ViewScanPrompt
+				return m, nil
+			}
 			m.session = sess
 			m.state = ViewResumePrompt
 		} else {

@@ -1296,6 +1296,7 @@ func TestAppModel_MBPerMinDisplayAndSettings(t *testing.T) {
 	cfg := &config.Config{
 		URL:           "http://localhost:2283",
 		APIKey:        "test-key",
+		ThresholdMode: config.ThresholdModeMBPerMin,
 		SizeThreshold: "100",
 		MaxRetries:    2,
 	}
@@ -1370,6 +1371,51 @@ func TestAppModel_MBPerMinDisplayAndSettings(t *testing.T) {
 	}
 }
 
+func TestAppModel_DefaultThresholdModeSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", dir)
+	cfg := config.DefaultConfig()
+	pipeline, err := orchestrator.NewPipeline(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewAppModel(cfg, pipeline)
+	m.state = ViewSettings
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	if view := m.viewSettings(); !strings.Contains(view, "MB/min (scaled)") || !strings.Contains(view, "Full HD Reference") {
+		t.Fatalf("expected scaled filtering settings by default, got:\n%s", view)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.cfg.ThresholdMode != config.ThresholdModeMBPerMin {
+		t.Fatalf("expected Right to select fixed MB/min, got %q", m.cfg.ThresholdMode)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	saved, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ThresholdMode != config.ThresholdModeMBPerMin {
+		t.Fatalf("expected Settings to save fixed MB/min, got %q", saved.ThresholdMode)
+	}
+
+	m.state = ViewSettings
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if m.cfg.ThresholdMode != config.ThresholdModeScaled {
+		t.Fatalf("expected Left to select scaled MB/min, got %q", m.cfg.ThresholdMode)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	saved, err = config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ThresholdMode != config.ThresholdModeScaled {
+		t.Errorf("expected Settings to save scaled MB/min, got %q", saved.ThresholdMode)
+	}
+}
+
 func TestAppModel_ThresholdModesAndToggle(t *testing.T) {
 	cfg := &config.Config{
 		URL:           "http://localhost:2283",
@@ -1381,7 +1427,7 @@ func TestAppModel_ThresholdModesAndToggle(t *testing.T) {
 	pipeline, _ := orchestrator.NewPipeline(cfg)
 	m := NewAppModel(cfg, pipeline)
 
-	// Verify scan prompt in default MB/min mode
+	// Verify scan prompt in fixed MB/min mode
 	m.state = ViewScanPrompt
 	promptView := m.viewScanPrompt()
 	if !strings.Contains(promptView, "• Threshold:      100 MB/min") {
@@ -1468,7 +1514,7 @@ func TestAppModel_ThresholdModesAndToggle(t *testing.T) {
 		t.Errorf("expected MB/min on Left, got: %s", m.cfg.ThresholdMode)
 	}
 
-	// Row 0 in Tab 1: Cycle with Right arrow: MB/min -> Total MB -> Disabled -> MB/min
+	// Row 0 in Tab 1: Cycle with Right arrow: MB/min -> Total MB -> Disabled -> Scaled -> MB/min
 	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = newM.(*AppModel)
 	if m.cfg.ThresholdMode != "Total MB" {
@@ -1481,6 +1527,14 @@ func TestAppModel_ThresholdModesAndToggle(t *testing.T) {
 		t.Errorf("expected Disabled on Right, got: %s", m.cfg.ThresholdMode)
 	}
 
+	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = newM.(*AppModel)
+	if m.cfg.ThresholdMode != config.ThresholdModeScaled {
+		t.Errorf("expected scaled mode on Right, got: %s", m.cfg.ThresholdMode)
+	}
+	if !strings.Contains(m.viewSettings(), "Full HD Reference") {
+		t.Error("scaled settings should label the Full HD reference")
+	}
 	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = newM.(*AppModel)
 	if m.cfg.ThresholdMode != "MB/min" {
@@ -2315,8 +2369,8 @@ func TestAppModel_SummarySizeGuardDelta(t *testing.T) {
 	pipeline, _ := orchestrator.NewPipeline(cfg)
 	m := NewAppModel(cfg, pipeline)
 
-	origSize := int64(100 * 1024 * 1024)  // 100 MB
-	optSize := int64(115 * 1024 * 1024)   // 115 MB (+15 MB)
+	origSize := int64(100 * 1024 * 1024) // 100 MB
+	optSize := int64(115 * 1024 * 1024)  // 115 MB (+15 MB)
 
 	msg := orchestrator.PipelineVideoCompleteMsg{
 		WorkerID:      1,
@@ -2422,5 +2476,3 @@ func TestAppModel_PipelineFallbackNotificationAndSummary(t *testing.T) {
 		t.Errorf("expected summary screen to display '[CPU Fallback: hevc_videotoolbox failed]' badge, got: %s", summary)
 	}
 }
-
-

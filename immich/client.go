@@ -281,6 +281,35 @@ func (c *Client) SetAssetFavorite(assetID string, isFavorite bool) error {
 	return c.SetAssetFavoriteWithContext(context.Background(), assetID, isFavorite)
 }
 
+// SetAssetVisibilityWithContext changes timeline/archive visibility and verifies it before replacement.
+func (c *Client) SetAssetVisibilityWithContext(ctx context.Context, assetID, visibility string) error {
+	if visibility != "timeline" && visibility != "archive" {
+		return fmt.Errorf("unsupported asset visibility %q", visibility)
+	}
+	body, err := json.Marshal(map[string]string{"visibility": visibility})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL+"/api/assets/"+assetID, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.doRequest(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	asset, err := c.GetAssetWithContext(ctx, assetID)
+	if err != nil {
+		return fmt.Errorf("verify replacement visibility: %w", err)
+	}
+	if asset.Visibility != visibility {
+		return fmt.Errorf("replacement visibility is %q, expected %q", asset.Visibility, visibility)
+	}
+	return nil
+}
+
 // UpdateAssetDescriptionWithContext updates the description of an asset with context cancellation.
 // Immich API uses PUT /api/assets/{assetID} with payload {"description": description}.
 func (c *Client) UpdateAssetDescriptionWithContext(ctx context.Context, assetID string, description string) error {
@@ -551,6 +580,9 @@ func (c *Client) uploadReplacementAssetOnce(ctx context.Context, filePath string
 	_ = writer.WriteField("deviceId", deviceID)
 	_ = writer.WriteField("fileCreatedAt", fileCreatedAt)
 	_ = writer.WriteField("fileModifiedAt", fileModifiedAt)
+	if orig.Visibility == "archive" {
+		_ = writer.WriteField("visibility", "archive")
+	}
 
 	_, err = writer.CreateFormFile("assetData", uploadFileName)
 	if err != nil {

@@ -6,19 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
-	"strings"
 	"time"
 
+	"immich-video-optimizer/config"
 	"immich-video-optimizer/logger"
 )
 
-// ScanVideos returns videos filtered by threshold and mode ("MB/min", "Total MB", "Disabled") along with bulk stats on excluded assets
+// ScanVideos returns videos filtered by threshold and mode along with bulk stats on excluded assets.
 func (c *Client) ScanVideos(mode string, threshold float64, excludeOptimized ...bool) (*QueryResult, error) {
 	return c.ScanVideosWithContext(context.Background(), mode, threshold, excludeOptimized...)
 }
 
-// ScanVideosWithContext returns videos filtered by threshold and mode ("MB/min", "Total MB", "Disabled") along with bulk stats on excluded assets, supporting context cancellation
+// ScanVideosWithContext returns videos filtered by threshold and mode, supporting context cancellation.
 func (c *Client) ScanVideosWithContext(ctx context.Context, mode string, threshold float64, excludeOptimized ...bool) (*QueryResult, error) {
 	isExclude := false
 	if len(excludeOptimized) > 0 {
@@ -29,6 +31,102 @@ func (c *Client) ScanVideosWithContext(ctx context.Context, mode string, thresho
 
 // ScanVideosWithOptions returns videos filtered by threshold, mode, exclude tag, and date constraints
 func (c *Client) ScanVideosWithOptions(ctx context.Context, mode string, threshold float64, opts ScanOptions) (*QueryResult, error) {
+	mode = config.NormalizeThresholdMode(mode)
+	if mode == config.ThresholdModeScaled && (math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold < 0) {
+		return nil, errors.New("scaled threshold must be a finite, non-negative number")
+	}
+	result, err := c.scanVideosByVisibility(ctx, mode, threshold, opts, "timeline")
+	if err != nil {
+		return nil, err
+	}
+	if opts.IncludeArchived {
+		if err := c.mergeArchived(ctx, mode, threshold, opts, result); err != nil {
+			return nil, err
+		}
+	}
+	if mode == config.ThresholdModeScaled {
+		c.requestMissingMetadataRefresh(ctx, result)
+	}
+	return result, nil
+}
+
+// requestMissingMetadataRefresh asks Immich to re-extract metadata for candidates the
+// scaled filter could not evaluate. Jobs run in the background; a later scan picks up the values.
+func (c *Client) requestMissingMetadataRefresh(ctx context.Context, result *QueryResult) {
+	var ids []string
+	for _, v := range result.Videos {
+		if v.ScaledRate != nil && v.ScaledRate.Cutoff == 0 {
+			ids = append(ids, v.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if err := c.RefreshMetadataWithContext(ctx, ids); err != nil {
+		result.MetadataRefreshError = err.Error()
+		logger.Error("Failed to request metadata refresh for %d assets: %v", len(ids), err)
+		return
+	}
+	result.MetadataRefreshRequested = len(ids)
+	logger.Info("Requested Immich metadata refresh for %d assets with missing metadata", len(ids))
+}
+
+const metadataRefreshBatchSize = 500
+
+// RefreshMetadataWithContext queues Immich "refresh-metadata" jobs for the given assets.
+// It returns once Immich accepts the request and does not wait for the jobs to finish.
+func (c *Client) RefreshMetadataWithContext(ctx context.Context, assetIDs []string) error {
+	for start := 0; start < len(assetIDs); start += metadataRefreshBatchSize {
+		end := min(start+metadataRefreshBatchSize, len(assetIDs))
+		body, err := json.Marshal(map[string]interface{}{
+			"assetIds": assetIDs[start:end],
+			"name":     "refresh-metadata",
+		})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/assets/jobs", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.doRequest(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	return nil
+}
+
+func (c *Client) mergeArchived(ctx context.Context, mode string, threshold float64, opts ScanOptions, result *QueryResult) error {
+	archived, err := c.scanVideosByVisibility(ctx, mode, threshold, opts, "archive")
+	if err != nil {
+		return fmt.Errorf("scan archived videos: %w", err)
+	}
+	seen := make(map[string]bool)
+	for _, video := range result.Videos {
+		seen[video.ID] = true
+	}
+	for _, video := range archived.Videos {
+		if !seen[video.ID] {
+			result.Videos = append(result.Videos, video)
+			seen[video.ID] = true
+		}
+	}
+	result.TotalAssetsScanned += archived.TotalAssetsScanned
+	result.SkippedNonVideo += archived.SkippedNonVideo
+	result.SkippedNotOwned += archived.SkippedNotOwned
+	result.SkippedExternal += archived.SkippedExternal
+	result.SkippedAlreadyOptimized += archived.SkippedAlreadyOptimized
+	result.SkippedDateFilter += archived.SkippedDateFilter
+	result.SkippedBelowSize += archived.SkippedBelowSize
+	result.ScaledNotEvaluated += archived.ScaledNotEvaluated
+	return nil
+}
+
+func (c *Client) scanVideosByVisibility(ctx context.Context, mode string, threshold float64, opts ScanOptions, visibility string) (*QueryResult, error) {
 	if c == nil {
 		return nil, errors.New("immich client is nil")
 	}
@@ -75,10 +173,11 @@ func (c *Client) ScanVideosWithOptions(ctx context.Context, mode string, thresho
 		}
 
 		payload := map[string]interface{}{
-			"type":     "VIDEO",
-			"page":     page,
-			"size":     size,
-			"withExif": true,
+			"type":       "VIDEO",
+			"page":       page,
+			"size":       size,
+			"withExif":   true,
+			"visibility": visibility,
 		}
 		if !tAfter.IsZero() {
 			payload["takenAfter"] = tAfter.Format(time.RFC3339)
@@ -118,6 +217,9 @@ func (c *Client) ScanVideosWithOptions(ctx context.Context, mode string, thresho
 		res.TotalAssetsScanned += len(searchResp.Assets.Items)
 
 		for _, a := range searchResp.Assets.Items {
+			if a.Visibility != "" && a.Visibility != visibility {
+				continue
+			}
 			if a.Type != "VIDEO" {
 				res.SkippedNonVideo++
 				continue
@@ -165,12 +267,22 @@ func (c *Client) ScanVideosWithOptions(ctx context.Context, mode string, thresho
 			}
 
 			var skipBelow bool
-			switch strings.ToLower(strings.TrimSpace(mode)) {
-			case "disabled", "disable", "off", "none":
+			switch mode {
+			case config.ThresholdModeDisabled:
 				skipBelow = false
-			case "total mb", "totalmb", "total_mb":
+			case config.ThresholdModeTotalMB:
 				if threshold > 0 && float64(a.GetSize())/(1024*1024) < threshold {
 					skipBelow = true
+				}
+			case config.ThresholdModeScaled:
+				if threshold > 0 {
+					evaluation := evaluateScaledRate(a, threshold)
+					a.ScaledRate = &evaluation
+					if evaluation.Cutoff == 0 {
+						res.ScaledNotEvaluated++
+					} else {
+						skipBelow = evaluation.Rate < evaluation.Cutoff
+					}
 				}
 			default: // MB/min
 				if threshold > 0 && a.MBPerMin() < threshold {

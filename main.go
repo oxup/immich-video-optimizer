@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"immich-video-optimizer/config"
@@ -19,7 +21,13 @@ func main() {
 	flag.BoolVar(configFlag, "c", false, "Open the interactive terminal configuration form (shorthand)")
 	versionFlag := flag.Bool("version", false, "Print version information and check for updates")
 	flag.BoolVar(versionFlag, "v", false, "Print version information and check for updates (shorthand)")
+	headlessFlag := flag.Bool("headless", false, "Use config.yaml to scan and optimize all candidates without prompts")
 	flag.Parse()
+
+	if *headlessFlag && (*configFlag || *versionFlag || flag.NArg() != 0) {
+		fmt.Fprintln(os.Stderr, "--headless takes no arguments and cannot be combined with --config or --version")
+		os.Exit(2)
+	}
 
 	if *versionFlag {
 		fmt.Printf("immich-video-optimizer %s\n", version.Current)
@@ -33,9 +41,14 @@ func main() {
 		return
 	}
 
-	cfg, err := config.LoadConfig()
-	if err != nil || cfg == nil {
-		cfg = config.DefaultConfig()
+	loadConfig := config.LoadConfig
+	if *headlessFlag {
+		loadConfig = config.LoadRequiredConfig
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to load configuration: %v\n", err)
+		os.Exit(1)
 	}
 
 	logger.SetLevelString(cfg.LogLevel)
@@ -44,6 +57,17 @@ func main() {
 		MaxBackups: cfg.LogMaxBackups,
 		Compress:   cfg.LogCompress,
 	})
+
+	if *headlessFlag {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := startHeadless(ctx, os.Stdout, cfg)
+		stop()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Headless run failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	pipeline, err := orchestrator.NewPipeline(cfg)
 	if err != nil {

@@ -19,19 +19,24 @@ func (e *APIError) Error() string {
 
 // QueryResult holds queried videos and statistics on skipped items
 type QueryResult struct {
-	Videos                  []Asset
-	TotalAssetsScanned      int
-	SkippedNonVideo         int
-	SkippedBelowSize        int
-	SkippedAlreadyOptimized int
-	SkippedExternal         int
-	SkippedDateFilter       int
-	SkippedNotOwned         int
+	Videos             []Asset
+	TotalAssetsScanned int
+	SkippedNonVideo    int
+	SkippedBelowSize   int
+	ScaledNotEvaluated int
+	// MetadataRefreshRequested counts not-evaluated assets queued for an Immich metadata refresh.
+	MetadataRefreshRequested int
+	MetadataRefreshError     string
+	SkippedAlreadyOptimized  int
+	SkippedExternal          int
+	SkippedDateFilter        int
+	SkippedNotOwned          int
 }
 
 // ScanOptions defines filtering options when scanning assets
 type ScanOptions struct {
 	ExcludeOptimized bool
+	IncludeArchived  bool
 	DateAfter        string // YYYY-MM-DD
 	DateBefore       string // YYYY-MM-DD
 }
@@ -69,6 +74,8 @@ type User struct {
 
 // Asset represents an Immich asset
 type Asset struct {
+	AccountID        string          `json:"-"`
+	ScaledRate       *ScaledRate     `json:"-"`
 	ID               string          `json:"id"`
 	OwnerID          string          `json:"ownerId,omitempty"`
 	Owner            *AssetOwner     `json:"owner,omitempty"`

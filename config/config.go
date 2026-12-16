@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,40 +11,50 @@ import (
 )
 
 var userHomeDir = os.UserHomeDir
+var workingDir = os.Getwd
+var executablePath = os.Executable
 
 const (
 	ThresholdModeMBPerMin = "MB/min"
+	ThresholdModeScaled   = "MB/min (scaled)"
 	ThresholdModeTotalMB  = "Total MB"
 	ThresholdModeDisabled = "Disabled"
+
+	DefaultThresholdMode = ThresholdModeScaled
 )
 
 type Config struct {
-	URL                string `mapstructure:"url"`
-	APIKey             string `mapstructure:"api_key"`
-	ThresholdMode      string `mapstructure:"threshold_mode"`
-	SizeThreshold      string `mapstructure:"size_threshold"`
-	Resolution         string `mapstructure:"resolution"`
-	Preset             string `mapstructure:"preset"`
-	VideoQuality       int    `mapstructure:"video_quality"`
-	SizeGuard          bool   `mapstructure:"size_guard"`
-	SkipHEVC           bool   `mapstructure:"skip_hevc"`
-	ConcurrentEncoders int    `mapstructure:"concurrent_encoders"`
-	EnablePrefetch     bool   `mapstructure:"enable_prefetch"`
-	LogLevel           string `mapstructure:"log_level"`
-	MaxRetries         int    `mapstructure:"max_retries"`
-	ExcludeOptimized   bool   `mapstructure:"exclude_optimized"`
-	DateAfter          string `mapstructure:"date_after"`
-	DateBefore         string `mapstructure:"date_before"`
-	CustomFFmpegFlags  string `mapstructure:"custom_ffmpeg_flags"`
-	LogMaxSizeMB       int    `mapstructure:"log_max_size_mb"`
-	LogMaxBackups      int    `mapstructure:"log_max_backups"`
-	LogCompress        bool   `mapstructure:"log_compress"`
+	URL                string   `mapstructure:"url"`
+	APIKey             string   `mapstructure:"api_key"`
+	APIKeys            []string `mapstructure:"api_keys"`
+	IncludeArchived    bool     `mapstructure:"include_archived"`
+	ThresholdMode      string   `mapstructure:"threshold_mode"`
+	SizeThreshold      string   `mapstructure:"size_threshold"`
+	Resolution         string   `mapstructure:"resolution"`
+	Preset             string   `mapstructure:"preset"`
+	VideoQuality       int      `mapstructure:"video_quality"`
+	SizeGuard          bool     `mapstructure:"size_guard"`
+	SkipHEVC           bool     `mapstructure:"skip_hevc"`
+	ConcurrentEncoders int      `mapstructure:"concurrent_encoders"`
+	EnablePrefetch     bool     `mapstructure:"enable_prefetch"`
+	LogLevel           string   `mapstructure:"log_level"`
+	MaxRetries         int      `mapstructure:"max_retries"`
+	ExcludeOptimized   bool     `mapstructure:"exclude_optimized"`
+	DateAfter          string   `mapstructure:"date_after"`
+	DateBefore         string   `mapstructure:"date_before"`
+	CustomFFmpegFlags  string   `mapstructure:"custom_ffmpeg_flags"`
+	LogMaxSizeMB       int      `mapstructure:"log_max_size_mb"`
+	LogMaxBackups      int      `mapstructure:"log_max_backups"`
+	LogCompress        bool     `mapstructure:"log_compress"`
+	sourcePath         string
 }
 
 // AllConfigKeys lists every valid configuration key for validation and auto-healing.
 var AllConfigKeys = []string{
 	"url",
 	"api_key",
+	"api_keys",
+	"include_archived",
 	"threshold_mode",
 	"size_threshold",
 	"resolution",
@@ -63,6 +75,35 @@ var AllConfigKeys = []string{
 	"log_compress",
 }
 
+// Tokens returns the configured users' keys. The list takes precedence over the legacy single key.
+func (c *Config) Tokens() []string {
+	if c == nil {
+		return nil
+	}
+	keys := c.APIKeys
+	if len(keys) == 0 {
+		keys = []string{c.APIKey}
+	}
+	var tokens []string
+	seen := make(map[string]bool)
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key != "" && !seen[key] {
+			tokens = append(tokens, key)
+			seen[key] = true
+		}
+	}
+	return tokens
+}
+
+// EncoderWorkers returns the supported encoder concurrency per user.
+func (c *Config) EncoderWorkers() int {
+	if c == nil {
+		return 1
+	}
+	return min(2, max(1, c.ConcurrentEncoders))
+}
+
 // IsDebug returns true if the log level is set to debug.
 func (c *Config) IsDebug() bool {
 	if c == nil {
@@ -70,7 +111,6 @@ func (c *Config) IsDebug() bool {
 	}
 	return strings.ToLower(strings.TrimSpace(c.LogLevel)) == "debug"
 }
-
 
 // Quality returns the clamped video quality level between 1 and 10 (default: 6).
 func (c *Config) Quality() int {
@@ -178,11 +218,12 @@ func (c *Config) QualityDescription() string {
 
 func DefaultConfig() *Config {
 	return &Config{
-		ThresholdMode:      ThresholdModeMBPerMin,
+		ThresholdMode:      DefaultThresholdMode,
 		SizeThreshold:      "100",
 		Resolution:         "Original",
 		Preset:             "Medium",
 		VideoQuality:       6,
+		IncludeArchived:    true,
 		SizeGuard:          true,
 		SkipHEVC:           true,
 		ConcurrentEncoders: 1,
@@ -202,12 +243,16 @@ func DefaultConfig() *Config {
 // NormalizeThresholdMode standardizes threshold mode string handling case-insensitively.
 func NormalizeThresholdMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "mb/min":
+		return ThresholdModeMBPerMin
+	case "mb/min (scaled)":
+		return ThresholdModeScaled
 	case "total mb", "totalmb", "total_mb":
 		return ThresholdModeTotalMB
 	case "disabled", "disable", "off", "none":
 		return ThresholdModeDisabled
 	default:
-		return ThresholdModeMBPerMin
+		return DefaultThresholdMode
 	}
 }
 
@@ -302,17 +347,30 @@ func (c *Config) Normalize() bool {
 }
 
 func LoadConfig() (*Config, error) {
+	return loadConfig(false)
+}
+
+// LoadRequiredConfig uses the standard config locations but fails if no file exists.
+func LoadRequiredConfig() (*Config, error) {
+	return loadConfig(true)
+}
+
+func loadConfig(required bool) (*Config, error) {
 	v := viper.New()
 	v.SetConfigName("config")
 	v.SetConfigType("yaml")
 
-	if home, err := userHomeDir(); err == nil {
-		v.AddConfigPath(filepath.Join(home, ".config", "immich-video-optimizer"))
+	path, err := configPath()
+	if err != nil {
+		return nil, err
 	}
+	v.SetConfigFile(path)
 
 	v.SetDefault("url", "")
 	v.SetDefault("api_key", "")
-	v.SetDefault("threshold_mode", ThresholdModeMBPerMin)
+	v.SetDefault("api_keys", []string{})
+	v.SetDefault("include_archived", true)
+	v.SetDefault("threshold_mode", DefaultThresholdMode)
 	v.SetDefault("size_threshold", "100")
 	v.SetDefault("resolution", "Original")
 	v.SetDefault("preset", "Medium")
@@ -332,7 +390,12 @@ func LoadConfig() (*Config, error) {
 	v.SetDefault("log_compress", true)
 
 	if err := v.ReadInConfig(); err != nil {
-		return DefaultConfig(), err
+		if !required && errors.Is(err, os.ErrNotExist) {
+			cfg := DefaultConfig()
+			cfg.sourcePath = path
+			return cfg, nil
+		}
+		return nil, fmt.Errorf("read configuration %s: %w", path, err)
 	}
 
 	needsSave := false
@@ -345,28 +408,52 @@ func LoadConfig() (*Config, error) {
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
-		return DefaultConfig(), err
+		return nil, fmt.Errorf("parse configuration %s: %w", path, err)
 	}
+	cfg.sourcePath = path
 
 	if cfg.Normalize() {
 		needsSave = true
 	}
 
 	if needsSave {
-		if configFile := v.ConfigFileUsed(); configFile != "" {
-			_ = SaveConfigToPath(&cfg, configFile)
-		} else {
-			_ = SaveConfig(&cfg)
+		if err := SaveConfig(&cfg); err != nil {
+			return nil, fmt.Errorf("save repaired configuration: %w", err)
 		}
 	}
 	return &cfg, nil
+}
+
+func configPath() (string, error) {
+	var candidates []string
+	if cwd, err := workingDir(); err == nil {
+		candidates = append(candidates, filepath.Join(cwd, "config.yaml"))
+	}
+	if exe, err := executablePath(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "config.yaml"))
+	}
+	for _, path := range candidates {
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect configuration %s: %w", path, err)
+		}
+	}
+	home, err := userHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "immich-video-optimizer", "config.yaml"), nil
 }
 
 func SaveConfig(cfg *Config) error {
 	return SaveConfigToPath(cfg, "")
 }
 
-// SaveConfigToPath saves the configuration to a specific target file path, or defaults to ~/.config/immich-video-optimizer/config.yaml if targetPath is empty.
+// SaveConfigToPath saves to an explicit path, the loaded file, or the default configuration path.
 func SaveConfigToPath(cfg *Config, targetPath string) error {
 	cfg.Normalize()
 
@@ -375,6 +462,8 @@ func SaveConfigToPath(cfg *Config, targetPath string) error {
 	v.SetConfigType("yaml")
 	v.Set("url", cfg.URL)
 	v.Set("api_key", cfg.APIKey)
+	v.Set("api_keys", cfg.APIKeys)
+	v.Set("include_archived", cfg.IncludeArchived)
 	v.Set("threshold_mode", cfg.ThresholdMode)
 	v.Set("size_threshold", cfg.SizeThreshold)
 	v.Set("resolution", cfg.Resolution)
@@ -395,22 +484,29 @@ func SaveConfigToPath(cfg *Config, targetPath string) error {
 	v.Set("log_compress", cfg.LogCompress)
 
 	if targetPath == "" {
-		home, err := userHomeDir()
-		if err != nil {
-			return err
+		targetPath = cfg.sourcePath
+		if targetPath == "" {
+			var err error
+			targetPath, err = configPath()
+			if err != nil {
+				return err
+			}
 		}
-		targetPath = filepath.Join(home, ".config", "immich-video-optimizer", "config.yaml")
 	}
 
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	_ = os.Chmod(dir, 0700)
+	if home, err := userHomeDir(); err == nil && dir == filepath.Join(home, ".config", "immich-video-optimizer") {
+		if err := os.Chmod(dir, 0700); err != nil {
+			return err
+		}
+	}
 
 	if err := v.WriteConfigAs(targetPath); err != nil {
 		return err
 	}
-	_ = os.Chmod(targetPath, 0600)
-	return nil
+	cfg.sourcePath = targetPath
+	return os.Chmod(targetPath, 0600)
 }

@@ -26,12 +26,16 @@ func (m *AppModel) viewScanPrompt() string {
 
 	b.WriteString(styles.SectionHeader.Render("Server Status:"))
 	b.WriteString(fmt.Sprintf("\n  • Immich Server:  %s  %s\n", styles.Value.Render(m.cfg.URL), styles.SuccessText.Render("[Connected ✓]")))
+	b.WriteString(fmt.Sprintf("  • Users:          %d (processed concurrently)\n", len(m.cfg.Tokens())))
+	b.WriteString(fmt.Sprintf("  • Include archive: %t\n", m.cfg.IncludeArchived))
 	var threshDesc string
 	switch m.cfg.ThresholdMode {
 	case config.ThresholdModeDisabled:
 		threshDesc = "Disabled (All videos)"
 	case config.ThresholdModeTotalMB:
 		threshDesc = fmt.Sprintf("%s MB (Total File Size)", m.cfg.SizeThreshold)
+	case config.ThresholdModeScaled:
+		threshDesc = fmt.Sprintf("%s MB/min at Full HD (scaled)", m.cfg.SizeThreshold)
 	default:
 		threshDesc = fmt.Sprintf("%s MB/min", m.cfg.SizeThreshold)
 	}
@@ -70,7 +74,7 @@ func (m *AppModel) viewScanPrompt() string {
 		dateFilterDesc = "All time"
 	}
 	b.WriteString(fmt.Sprintf("  • Date Filter:       %s\n", styles.Value.Render(dateFilterDesc)))
-	b.WriteString(fmt.Sprintf("  • Encoders:          %s worker(s)\n\n", styles.Value.Render(fmt.Sprintf("%d", m.cfg.ConcurrentEncoders))))
+	b.WriteString(fmt.Sprintf("  • Encoders:          %s worker(s) per user\n\n", styles.Value.Render(fmt.Sprintf("%d", m.cfg.EncoderWorkers()))))
 
 	b.WriteString(styles.SectionHeader.Render("Ready to Scan:"))
 	b.WriteString("\nNo videos loaded yet. Start a scan to discover large videos on your server.\n\n")
@@ -93,6 +97,8 @@ func (m *AppModel) viewScanning() string {
 		b.WriteString("  Inspecting all videos (threshold filtering disabled)...\n\n")
 	case config.ThresholdModeTotalMB:
 		b.WriteString(fmt.Sprintf("  Inspecting videos exceeding %s MB...\n\n", styles.Value.Render(m.cfg.SizeThreshold)))
+	case config.ThresholdModeScaled:
+		b.WriteString(fmt.Sprintf("  Comparing video rates to resolution-scaled cutoffs (%s MB/min at Full HD)...\n\n", styles.Value.Render(m.cfg.SizeThreshold)))
 	default:
 		b.WriteString(fmt.Sprintf("  Inspecting videos exceeding %s MB/min...\n\n", styles.Value.Render(m.cfg.SizeThreshold)))
 	}
@@ -126,10 +132,21 @@ func (m *AppModel) renderScanSummary() string {
 		skippedLabel = "  • Videos skipped (threshold disabled): "
 	case config.ThresholdModeTotalMB:
 		skippedLabel = fmt.Sprintf("  • Videos skipped (below %s MB):      ", m.cfg.SizeThreshold)
+	case config.ThresholdModeScaled:
+		skippedLabel = "  • Videos skipped (below scaled cutoff): "
 	default:
 		skippedLabel = fmt.Sprintf("  • Videos skipped (below %s MB/min):   ", m.cfg.SizeThreshold)
 	}
 	b.WriteString(fmt.Sprintf("%s%d\n", skippedLabel, r.SkippedBelowSize))
+	if r.ScaledNotEvaluated > 0 {
+		b.WriteString(fmt.Sprintf("  • Not evaluated (missing or invalid metadata): %d (kept)\n", r.ScaledNotEvaluated))
+		if r.MetadataRefreshRequested > 0 {
+			b.WriteString(fmt.Sprintf("    └ Metadata refresh requested in Immich for %d (rescan later)\n", r.MetadataRefreshRequested))
+		}
+		if r.MetadataRefreshError != "" {
+			b.WriteString(styles.WarningText.Render("    └ Metadata refresh request failed (API key needs job.create)") + "\n")
+		}
+	}
 	b.WriteString(fmt.Sprintf("  • Eligible videos found:             %s\n", styles.SuccessText.Render(fmt.Sprintf("%d", len(m.videos)))))
 	return styles.SummaryBox.Render(b.String())
 }
@@ -206,6 +223,8 @@ func (m *AppModel) updateResumePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.DeviceAssetID = vs.DeviceAssetID
 			a.DeviceID = vs.DeviceID
 			a.IsFavorite = vs.IsFavorite
+			a.AccountID = vs.AccountID
+			a.Visibility = vs.Visibility
 			toProcess = append(toProcess, a)
 		}
 		if len(toProcess) > 0 {
@@ -258,13 +277,13 @@ func (m *AppModel) updateResumePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "s", "S":
-		_ = state.ClearSession()
+		_ = m.pipeline.ClearSession()
 		m.session = nil
 		m.state = ViewScanPrompt
 		return m, nil
 
 	case "c", "C":
-		_ = state.ClearSession()
+		_ = m.pipeline.ClearSession()
 		m.session = nil
 		return m, tea.Quit
 

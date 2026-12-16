@@ -33,6 +33,9 @@ func (m *AppModel) viewBrowser() string {
 		case config.ThresholdModeTotalMB:
 			noVideosMsg = fmt.Sprintf("ℹ No videos found exceeding the %s MB threshold.", m.cfg.SizeThreshold)
 			subMsg = "All videos in your library are already within the target size limit."
+		case config.ThresholdModeScaled:
+			noVideosMsg = "ℹ No videos matched the resolution-scaled cutoff."
+			subMsg = fmt.Sprintf("The Full HD reference is %s MB/min.", m.cfg.SizeThreshold)
 		default:
 			noVideosMsg = fmt.Sprintf("ℹ No videos found exceeding the %s MB/min threshold.", m.cfg.SizeThreshold)
 			subMsg = "All videos in your library are already within the target size limit."
@@ -92,6 +95,11 @@ func (m *AppModel) resizeTable(width, height int) {
 		mbMinColWidth = 9
 		resColWidth = 9
 	}
+	rateTitle := "MB/min"
+	if len(m.videos) > 0 && m.videos[0].ScaledRate != nil {
+		rateTitle = "MB/min (rate/cut)"
+		mbMinColWidth = 17
+	}
 
 	// bubbles/table adds default cell padding of 1 on each side (2 per column = 10 total for 5 columns)
 	tablePadding := 10
@@ -104,7 +112,7 @@ func (m *AppModel) resizeTable(width, height int) {
 		{Title: "[ ]", Width: selectColWidth},
 		{Title: "Filename", Width: availFilenameWidth},
 		{Title: "Size", Width: sizeColWidth},
-		{Title: "MB/min", Width: mbMinColWidth},
+		{Title: rateTitle, Width: mbMinColWidth},
 		{Title: "Resolution", Width: resColWidth},
 	})
 
@@ -138,17 +146,25 @@ func (m *AppModel) updateTable() {
 			selected = "[x]"
 		}
 		sizeStr := fmt.Sprintf("%.1f MB", float64(v.GetSize())/(1024*1024))
-		mbMin := v.MBPerMin()
 		var mbMinStr string
-		if mbMin >= 10 {
-			mbMinStr = fmt.Sprintf("%.0f MB/min", mbMin)
-		} else if mbMin > 0 {
-			mbMinStr = fmt.Sprintf("%.1f MB/min", mbMin)
+		if scaled := v.ScaledRate; scaled != nil {
+			mbMinStr = "Not evaluated"
+			if scaled.Cutoff > 0 {
+				mbMinStr = fmt.Sprintf("%.1f / %.1f", scaled.Rate, scaled.Cutoff)
+			}
 		} else {
-			mbMinStr = "N/A"
+			mbMin := v.MBPerMin()
+			switch {
+			case mbMin >= 10:
+				mbMinStr = fmt.Sprintf("%.0f MB/min", mbMin)
+			case mbMin > 0:
+				mbMinStr = fmt.Sprintf("%.1f MB/min", mbMin)
+			default:
+				mbMinStr = "N/A"
+			}
 		}
 		resStr := fmt.Sprintf("%dx%d", v.ExifInfo.ExifImageWidth, v.ExifInfo.ExifImageHeight)
-		rows = append(rows, table.Row{selected, v.OriginalFileName, sizeStr, mbMinStr, resStr})
+		rows = append(rows, table.Row{selected, m.pipeline.AssetLabel(v), sizeStr, mbMinStr, resStr})
 	}
 	m.table.SetRows(rows)
 }

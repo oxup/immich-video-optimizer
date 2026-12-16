@@ -12,7 +12,7 @@ A terminal client for [Immich](https://immich.app/) that drastically reduces sto
 - **Full Metadata & State Preservation:** Preserves camera make/model, original shooting dates, GPS coordinates, original filenames, user album memberships, tags, stack membership, and favorite status.
 - **Smart Filtering & Remote Probing:** Filter scans by bitrate density (`MB/min`), total file size, or date range (`YYYY-MM-DD`). Automatically detects and skips existing HEVC videos remotely without downloading them.
 - **External Library Safety:** Automatically excludes read-only and external library assets from scans to protect external storage mounts.
-- **Incremental Scans (Tagging):** Tags replaced videos (`immich-optimizer`) so previously optimized videos can be skipped on future scans.
+- **Incremental Scans (Tagging):** Tags successful replacements and originals kept by Size Guard with `immich-optimizer` so future scans skip them.
 - **Dry Run & Size Guard:** Preview estimated space savings before encoding. If a re-encoded video ends up larger than the original, replacement is skipped automatically.
 - **Adjustable Quality:** 1–10 quality slider ranging from High Compression (~70–80% savings) to Visually Lossless (~15–20% savings), plus custom FFmpeg flags support.
 - **Low-Footprint & Resumable:** Downloads, transcodes, and streams uploads in parallel using bounded per-user queues. Pause anytime and resume later where you left off.
@@ -153,7 +153,7 @@ The optimizer queries your Immich library and filters videos based on your setti
 - **Total Size (`Total MB`):** Target files above a fixed size threshold.
 - **Date Range:** Focus on older or newer footage (`YYYY-MM-DD`).
 - **Smart Remote Probing:** Existing HEVC/H.265 videos are probed remotely and skipped without being downloaded.
-- **Tag Exclusion:** Previously processed videos tagged with `immich-optimizer` are skipped automatically.
+- **Tag Exclusion:** When `exclude_optimized` is enabled (the default), successful replacements and originals kept by Size Guard (because the new file is not smaller) receive the `immich-optimizer` tag. To retry a tagged video with different encoding settings, remove its tag in Immich or temporarily turn off **Exclude Optimized**.
 
 The scaled filter keeps videos with missing size, duration, or dimensions and labels them **Not evaluated**. After each scaled scan, the optimizer automatically asks Immich to refresh metadata for these assets via [`POST /api/assets/jobs`](https://api.immich.app/endpoints/assets/runAssetJobs) (`name: "refresh-metadata"`). It does not wait for the jobs; once Immich has processed them, the next scan evaluates the videos normally. The API key needs the `job.create` permission. If the request fails, the scan still completes and the summary shows a warning. A refresh may still leave values unavailable if Immich cannot extract them, in which case the video stays **Not evaluated**.
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,12 +53,27 @@ func (tr *testRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func TestSizeGuard(t *testing.T) {
-	// We will create a dummy httptest server that serves a tiny original video
-	// and accepts the replacement upload. If size guard works, the replacement
-	// will be aborted because the transcoded file will be larger.
+	for _, tc := range []struct {
+		name       string
+		tagEnabled bool
+		rejectTag  bool
+	}{
+		{name: "remember_skip", tagEnabled: true},
+		{name: "tagging_disabled"},
+		{name: "tagging_rejected", tagEnabled: true, rejectTag: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testSizeGuard(t, tc.tagEnabled, tc.rejectTag)
+		})
+	}
+}
 
-	// Create dummy video file
+func testSizeGuard(t *testing.T, tagEnabled, rejectTag bool) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	dummyVideo := []byte("dummy video content")
+	var tagAttempts atomic.Int32
+	var tagged atomic.Bool
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" && r.URL.Path == "/api/assets/asset-1/original" {
@@ -65,8 +81,42 @@ func TestSizeGuard(t *testing.T) {
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/api/search/metadata" {
+			var body struct {
+				TagIDs []string `json:"tagIds"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode search: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
+			if len(body.TagIDs) > 0 && !tagged.Load() {
+				w.Write([]byte(`{"assets": {"items": []}}`))
+				return
+			}
 			w.Write([]byte(`{"assets": {"items": [{"id": "asset-1", "type": "VIDEO", "originalFileName": "test.mp4", "exifInfo": {"fileSizeInByte": 19}}]}}`))
+			return
+		}
+		if r.Method == "GET" && r.URL.Path == "/api/tags" {
+			w.Write([]byte(`[{"id":"optimizer-tag","name":"immich-optimizer"}]`))
+			return
+		}
+		if r.Method == "PUT" && r.URL.Path == "/api/tags/optimizer-tag/assets" {
+			tagAttempts.Add(1)
+			var body struct {
+				IDs []string `json:"ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.IDs) != 1 || body.IDs[0] != "asset-1" {
+				t.Errorf("expected tagging the original asset, got %+v: %v", body, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if rejectTag {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			tagged.Store(true)
+			w.Write([]byte(`[{"id":"asset-1","success":true}]`))
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/api/albums" {
@@ -78,9 +128,9 @@ func TestSizeGuard(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		// Fails if we try to upload (since size guard should prevent it)
-		if r.Method == "POST" && r.URL.Path == "/api/assets" {
-			t.Errorf("Should not upload because of size guard")
+		if (r.Method == "POST" && r.URL.Path == "/api/assets") ||
+			(r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/assets")) {
+			t.Errorf("Size Guard must not upload a replacement or delete the original: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -102,12 +152,13 @@ func TestSizeGuard(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		URL:           ts.URL,
-		APIKey:        "test-key",
-		SizeThreshold: "0",
-		SizeGuard:     true,
-		Preset:        "ultrafast",
-		Resolution:    "Original",
+		URL:              ts.URL,
+		APIKey:           "test-key",
+		SizeThreshold:    "0",
+		SizeGuard:        true,
+		ExcludeOptimized: tagEnabled,
+		Preset:           "ultrafast",
+		Resolution:       "Original",
 	}
 
 	binaries := &engine.BinaryManager{
@@ -153,6 +204,25 @@ func TestSizeGuard(t *testing.T) {
 
 	if !skipped {
 		t.Errorf("Expected video to be skipped due to size guard")
+	}
+	wantAttempts := int32(0)
+	if tagEnabled {
+		wantAttempts = 1
+	}
+	if got := tagAttempts.Load(); got != wantAttempts {
+		t.Errorf("tag attempts = %d, want %d", got, wantAttempts)
+	}
+
+	result, err := pipeline.ScanVideosWithContext(ctx, config.ThresholdModeDisabled, 0)
+	if err != nil {
+		t.Fatalf("scan after size guard skip: %v", err)
+	}
+	if tagEnabled && !rejectTag {
+		if len(result.Videos) != 0 || result.SkippedAlreadyOptimized != 1 {
+			t.Errorf("expected tagged original to be excluded from a fresh scan: %+v", result)
+		}
+	} else if len(result.Videos) != 1 || result.SkippedAlreadyOptimized != 0 {
+		t.Errorf("expected untagged original to remain eligible: %+v", result)
 	}
 }
 
@@ -3115,6 +3185,3 @@ func TestPipeline_PartnerSharedSkippedByWorker(t *testing.T) {
 		t.Errorf("expected skip reason 'partner shared (not owned)', got %s", completedMsg.SkipReason)
 	}
 }
-
-
-

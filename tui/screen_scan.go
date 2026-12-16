@@ -118,7 +118,7 @@ func (m *AppModel) renderScanSummary() string {
 	b.WriteString(fmt.Sprintf("  • Non-video assets skipped:          %d (photos, RAW, etc.)\n", r.SkippedNonVideo))
 
 	if r.SkippedAlreadyOptimized > 0 {
-		b.WriteString(fmt.Sprintf("  • Already optimized (tagged):        %d (skipped)\n", r.SkippedAlreadyOptimized))
+		b.WriteString(fmt.Sprintf("  • Previously processed (tagged):     %d (skipped)\n", r.SkippedAlreadyOptimized))
 	}
 	if r.SkippedDateFilter > 0 {
 		b.WriteString(fmt.Sprintf("  • Outside date filter range:         %d (skipped)\n", r.SkippedDateFilter))

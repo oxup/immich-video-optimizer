@@ -171,11 +171,10 @@ func (m *AppModel) viewSettings() string {
 			excludeOptState = "[ ] OFF"
 		}
 		eoDesc := "OFF — All videos matching search criteria are included, even if previously\n" +
-			"       tagged as optimized."
+			"       tagged by the optimizer."
 		if m.cfg.ExcludeOptimized {
-			eoDesc = "ON  — Uses an Immich tag ('immich-optimizer') to track and exclude already\n" +
-				"       optimized videos from search. Ideal for recurring runs as your library\n" +
-				"       grows on remaining videos (works silently in the background)."
+			eoDesc = "ON  — Tags replacements and originals kept by Size Guard with 'immich-optimizer'\n" +
+				"       so they are excluded from future scans."
 		}
 		writeRow(2,
 			"Exclude Optimized:   ",

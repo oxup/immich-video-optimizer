@@ -400,19 +400,6 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 	}
 	uploadQueue := make(chan *WorkItem, uploadCap)
 
-	// Worker 1: Prefetch Downloader
-	var downloadWg sync.WaitGroup
-	p.startDownloader(ctx, pendingVideos, transcodeQueue, sess, emit, &downloadWg)
-
-	// Worker 2: Transcoder(s)
-	var transcodeWg sync.WaitGroup
-	p.startTranscoders(ctx, numEncoders, transcodeQueue, uploadQueue, sess, emit, ch, &transcodeWg)
-
-	go func() {
-		transcodeWg.Wait()
-		close(uploadQueue)
-	}()
-
 	var optimizerTagID string
 	if cfg != nil && cfg.ExcludeOptimized && client != nil {
 		tag, err := client.GetOrCreateTagWithContext(ctx, "immich-optimizer")
@@ -422,6 +409,19 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 			optimizerTagID = tag.ID
 		}
 	}
+
+	// Worker 1: Prefetch Downloader
+	var downloadWg sync.WaitGroup
+	p.startDownloader(ctx, pendingVideos, transcodeQueue, sess, emit, &downloadWg)
+
+	// Worker 2: Transcoder(s)
+	var transcodeWg sync.WaitGroup
+	p.startTranscoders(ctx, numEncoders, transcodeQueue, uploadQueue, optimizerTagID, sess, emit, ch, &transcodeWg)
+
+	go func() {
+		transcodeWg.Wait()
+		close(uploadQueue)
+	}()
 
 	// Worker 3: Uploader & Finalizer
 	p.runUploader(ctx, uploadQueue, &albumID, optimizerTagID, sess, emit)

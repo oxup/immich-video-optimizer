@@ -39,6 +39,17 @@ func markSessionCompleted(sess *state.Session, videoID string, savedBytes int64)
 	_ = state.SaveSession(sess)
 }
 
+func tagProcessedAsset(ctx context.Context, client *immich.Client, tagID, assetID string) {
+	if tagID == "" || client == nil {
+		return
+	}
+	if err := client.TagAssetWithContext(ctx, tagID, assetID); err != nil {
+		logger.Error("Failed to tag %s with 'immich-optimizer': %v", assetID, err)
+	} else {
+		logger.Info("Tagged %s with 'immich-optimizer'", assetID)
+	}
+}
+
 // startDownloader launches a background worker that sequentially prefetches original video assets
 // from the Immich server to temporary local files and pushes them onto transcodeQueue.
 func (p *Pipeline) startDownloader(ctx context.Context, pendingVideos []immich.Asset, transcodeQueue chan<- *WorkItem, sess *state.Session, emit func(interface{}) bool, wg *sync.WaitGroup) {
@@ -133,7 +144,8 @@ func (p *Pipeline) startDownloader(ctx context.Context, pendingVideos []immich.A
 
 // startTranscoders launches numEncoders concurrent transcoder workers that re-encode videos from transcodeQueue,
 // transfer ExifTool metadata, apply the size guard, and enqueue successfully transcoded items into uploadQueue.
-func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transcodeQueue <-chan *WorkItem, uploadQueue chan<- *WorkItem, sess *state.Session, emit func(interface{}) bool, ch chan<- interface{}, wg *sync.WaitGroup) {
+func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transcodeQueue <-chan *WorkItem, uploadQueue chan<- *WorkItem, optimizerTagID string, sess *state.Session, emit func(interface{}) bool, ch chan<- interface{}, wg *sync.WaitGroup) {
+	client := p.Client()
 	for w := 0; w < numEncoders; w++ {
 		workerID := w + 1
 		wg.Add(1)
@@ -284,6 +296,7 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 				if sizeGuard && optStat.Size() >= item.Asset.GetSize() {
 					item.Cleanup()
 					logger.Info("Size guard: skipped %s (transcoded %d >= original %d bytes)", item.Asset.OriginalFileName, optStat.Size(), item.Asset.GetSize())
+					tagProcessedAsset(ctx, client, optimizerTagID, item.Asset.ID)
 					markSessionSkipped(sess, item.Asset.ID, "transcoded file larger")
 					emit(PipelineVideoCompleteMsg{
 						WorkerID:      wID,
@@ -474,14 +487,7 @@ func (p *Pipeline) runUploader(ctx context.Context, uploadQueue <-chan *WorkItem
 
 		markSessionCompleted(sess, item.Asset.ID, item.SavedBytes)
 
-		// Tag replacement asset with 'immich-optimizer' if enabled
-		if optimizerTagID != "" {
-			if err := client.TagAssetWithContext(ctx, optimizerTagID, newAsset.ID); err != nil {
-				logger.Error("Failed to tag %s with 'immich-optimizer': %v", newAsset.ID, err)
-			} else {
-				logger.Info("Tagged %s with 'immich-optimizer'", item.Asset.OriginalFileName)
-			}
-		}
+		tagProcessedAsset(ctx, client, optimizerTagID, newAsset.ID)
 
 		logger.Info("Completed %s (Saved %.2f MB)", item.Asset.OriginalFileName, float64(item.SavedBytes)/1024/1024)
 		emit(PipelineVideoCompleteMsg{

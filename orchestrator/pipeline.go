@@ -327,9 +327,8 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 
 	if len(pendingVideos) == 0 {
 		if sess.PendingCount() == 0 && sess.FailedCount() == 0 {
-			_ = p.ClearSession()
+			p.finishSession(albumID)
 		}
-		p.renameAlbumToCompleted(albumID)
 		emit(PipelineDoneMsg{TotalSavedBytes: sess.GetTotalSavedBytes()})
 		return
 	}
@@ -347,9 +346,8 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 			return
 		}
 		if sess.PendingCount() == 0 && sess.FailedCount() == 0 {
-			_ = p.ClearSession()
+			p.finishSession(albumID)
 		}
-		p.renameAlbumToCompleted(albumID)
 		emit(PipelineDoneMsg{TotalSavedBytes: sess.GetTotalSavedBytes()})
 		return
 	}
@@ -439,10 +437,8 @@ func (p *Pipeline) Run(ctx context.Context, videos []immich.Asset, ch chan<- int
 	}
 
 	if sess.PendingCount() == 0 && sess.FailedCount() == 0 {
-		_ = p.ClearSession()
+		p.finishSession(albumID)
 	}
-
-	p.renameAlbumToCompleted(albumID)
 
 	emit(PipelineDoneMsg{TotalSavedBytes: sess.GetTotalSavedBytes()})
 }

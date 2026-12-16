@@ -767,10 +767,8 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				OriginalSize:  origSize,
 				OptimizedSize: msg.OptimizedSize,
 			})
-			if reason == "transcoded file larger" && msg.OptimizedSize >= origSize && origSize > 0 {
-				diff := msg.OptimizedSize - origSize
-				m.addLog(fmt.Sprintf("%s - Skipped %s (Size Guard: transcoded %s > original %s, +%s)",
-					timeStr, completedName, formatByteSize(msg.OptimizedSize), formatByteSize(origSize), formatByteSize(diff)))
+			if detail := sizeGuardDetail(reason, origSize, msg.OptimizedSize); detail != "" {
+				m.addLog(fmt.Sprintf("%s - Skipped %s (%s)", timeStr, completedName, detail))
 			} else {
 				m.addLog(fmt.Sprintf("%s - Skipped %s (%s)", timeStr, completedName, reason))
 			}
@@ -874,5 +872,7 @@ func RunTUI(cfg *config.Config, pipeline *orchestrator.Pipeline, opts ...Option)
 	m := NewAppModel(cfg, pipeline, opts...)
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
+	// Remove a dry-run album that was never turned into a tracking album.
+	pipeline.CleanDryRunAlbum()
 	return err
 }

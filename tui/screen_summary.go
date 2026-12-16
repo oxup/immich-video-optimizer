@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"immich-video-optimizer/immich"
+	"immich-video-optimizer/orchestrator"
 	"immich-video-optimizer/tui/styles"
 )
 
@@ -118,15 +119,27 @@ func (m *AppModel) viewSummary() string {
 			b.WriteString(styles.WarningText.Render("  Skipped (originals kept, nothing uploaded):"))
 			b.WriteString("\n")
 			for _, sv := range m.skippedVideos {
-				if sv.Reason == "transcoded file larger" && sv.OptimizedSize >= sv.OriginalSize && sv.OriginalSize > 0 {
+				if isSizeGuardReason(sv.Reason) && sv.OptimizedSize > 0 && sv.OriginalSize > 0 {
 					diff := sv.OptimizedSize - sv.OriginalSize
 					pct := (float64(diff) / float64(sv.OriginalSize)) * 100.0
-					diffBadge := styles.WarningText.Render(fmt.Sprintf("+%s, +%.1f%%", formatByteSize(diff), pct))
-					b.WriteString(fmt.Sprintf("    • %-32s  %s ➔ %s  (%s)  [Size Guard: original kept]\n",
+					sign := "+"
+					if diff < 0 {
+						sign = "-"
+						diff = -diff
+					}
+					diffBadge := styles.WarningText.Render(fmt.Sprintf("%s%s, %+.1f%%", sign, formatByteSize(diff), pct))
+					newSize := formatByteSize(sv.OptimizedSize)
+					tag := "Size Guard: original kept"
+					if sv.Reason == orchestrator.SkipReasonAbortedEarly {
+						newSize = "~" + newSize
+						tag = "Size Guard: aborted early, original kept"
+					}
+					b.WriteString(fmt.Sprintf("    • %-32s  %s ➔ %s  (%s)  [%s]\n",
 						truncate(sv.Name, 32),
 						formatByteSize(sv.OriginalSize),
-						formatByteSize(sv.OptimizedSize),
+						newSize,
 						diffBadge,
+						tag,
 					))
 				} else {
 					label := skipReasonLabel(sv.Reason)
@@ -191,14 +204,46 @@ func (m *AppModel) updateSummary(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // skipReasonLabel converts internal skip reason strings into human-readable labels.
 func skipReasonLabel(reason string) string {
 	switch reason {
-	case "transcoded file larger":
+	case orchestrator.SkipReasonLarger:
 		return "Size Guard: transcoded > original, original kept"
+	case orchestrator.SkipReasonLowSavings:
+		return "Size Guard: savings below minimum, original kept"
+	case orchestrator.SkipReasonAbortedEarly:
+		return "Size Guard: aborted early, projected savings too low"
 	case "already HEVC":
 		return "Already HEVC/H.265, re-encoding skipped"
 	case "partner shared (not owned)":
 		return "Partner-shared asset (not owned)"
 	default:
 		return reason
+	}
+}
+
+// isSizeGuardReason reports whether a skip reason was produced by Size Guard.
+func isSizeGuardReason(reason string) bool {
+	switch reason {
+	case orchestrator.SkipReasonLarger, orchestrator.SkipReasonLowSavings, orchestrator.SkipReasonAbortedEarly:
+		return true
+	}
+	return false
+}
+
+// sizeGuardDetail describes a Size Guard skip for the activity log, or returns "" for other reasons.
+func sizeGuardDetail(reason string, origSize, optimizedSize int64) string {
+	if !isSizeGuardReason(reason) || origSize <= 0 || optimizedSize <= 0 {
+		return ""
+	}
+	savedPct := float64(origSize-optimizedSize) / float64(origSize) * 100.0
+	switch reason {
+	case orchestrator.SkipReasonLarger:
+		return fmt.Sprintf("Size Guard: transcoded %s > original %s, +%s",
+			formatByteSize(optimizedSize), formatByteSize(origSize), formatByteSize(optimizedSize-origSize))
+	case orchestrator.SkipReasonLowSavings:
+		return fmt.Sprintf("Size Guard: transcoded %s vs original %s, only %.1f%% smaller",
+			formatByteSize(optimizedSize), formatByteSize(origSize), savedPct)
+	default:
+		return fmt.Sprintf("Size Guard: encoding aborted early, projected ~%s vs original %s (%+.1f%%)",
+			formatByteSize(optimizedSize), formatByteSize(origSize), -savedPct)
 	}
 }
 

@@ -13,7 +13,7 @@ A terminal client for [Immich](https://immich.app/) that drastically reduces sto
 - **Smart Filtering & Remote Probing:** Filter scans by bitrate density (`MB/min`), total file size, or date range (`YYYY-MM-DD`). Automatically detects and skips existing HEVC videos remotely without downloading them.
 - **External Library Safety:** Automatically excludes read-only and external library assets from scans to protect external storage mounts.
 - **Incremental Scans (Tagging):** Tags successful replacements and originals kept by Size Guard with `immich-optimizer` so future scans skip them.
-- **Dry Run & Size Guard:** Preview estimated space savings before encoding. If a re-encoded video ends up larger than the original, replacement is skipped automatically.
+- **Dry Run & Size Guard:** Preview estimated space savings before encoding. Size Guard keeps the original unless the re-encode is at least `min_savings_percent` (default 10%) smaller, since another generation of lossy encoding is only worth it for a real saving. Encoding is stopped early once the output is already too big, or once (after 25% of the video) the projected final size clearly misses the target.
 - **Adjustable Quality:** 1–10 quality slider ranging from High Compression (~70–80% savings) to Visually Lossless (~15–20% savings), plus custom FFmpeg flags support.
 - **Low-Footprint & Resumable:** Downloads, transcodes, and streams uploads in parallel using bounded per-user queues. Pause anytime and resume later where you left off.
 - **Timestamped Gzip Log Rotation:** Automatically rotates logs when they exceed 10 MB and archives them to compressed `.log.gz` files to save disk space.
@@ -153,7 +153,7 @@ The optimizer queries your Immich library and filters videos based on your setti
 - **Total Size (`Total MB`):** Target files above a fixed size threshold.
 - **Date Range:** Focus on older or newer footage (`YYYY-MM-DD`).
 - **Smart Remote Probing:** Existing HEVC/H.265 videos are probed remotely and skipped without being downloaded.
-- **Tag Exclusion:** When `exclude_optimized` is enabled (the default), successful replacements and originals kept by Size Guard (because the new file is not smaller) receive the `immich-optimizer` tag. To retry a tagged video with different encoding settings, remove its tag in Immich or temporarily turn off **Exclude Optimized**.
+- **Tag Exclusion:** When `exclude_optimized` is enabled (the default), successful replacements and originals kept by Size Guard (because the new file did not save enough space) receive the `immich-optimizer` tag. To retry a tagged video with different encoding settings, remove its tag in Immich or temporarily turn off **Exclude Optimized**.
 
 The scaled filter keeps videos with missing size, duration, or dimensions and labels them **Not evaluated**. After each scaled scan, the optimizer automatically asks Immich to refresh metadata for these assets via [`POST /api/assets/jobs`](https://api.immich.app/endpoints/assets/runAssetJobs) (`name: "refresh-metadata"`). It does not wait for the jobs; once Immich has processed them, the next scan evaluates the videos normally. The API key needs the `job.create` permission. If the request fails, the scan still completes and the summary shows a warning. A refresh may still leave values unavailable if Immich cannot extract them, in which case the video stays **Not evaluated**.
 
@@ -265,7 +265,8 @@ date_before: ""                # Only optimize videos shot on or before (YYYY-MM
 resolution: "Original"         # Target resolution: "Original", "4K", "1080p", "720p", "480p"
 preset: "Medium"               # Encoder speed preset: "UltraFast", "VeryFast", "Fast", "Medium", "Slow", etc.
 video_quality: 6               # Quality slider: 1 (Max Savings) to 10 (Visually Lossless). Default: 6 (Balanced)
-size_guard: true               # Abort replacement if transcoded file is larger than the original
+size_guard: true               # Keep the original unless the re-encode saves enough space (stops hopeless encodes early)
+min_savings_percent: 10        # Minimum size reduction (0–90) Size Guard requires; 0 = accept any smaller file
 custom_ffmpeg_flags: ""        # Optional custom FFmpeg flags (e.g. "-tune grain -color_primaries bt709")
 
 # Concurrency & Network
@@ -357,12 +358,11 @@ Your media is protected through a multi-stage validation pipeline:
 ### Tracking Albums & Verification
 
 To give you visibility into what the optimizer is doing, temporary tracking albums are created on your Immich server:
-- `Immich-Optimizer-DryRun-<YYYYMMDD-HHMMSS>`: Created during dry-run preview.
-- `Immich-Optimizer-InProgress-<YYYYMMDD-HHMMSS>`: Live tracking album updated as videos are replaced.
-- `Immich-Optimizer-Completed-<YYYYMMDD-HHMMSS>`: Renamed automatically when the batch finishes.
+- `Immich-Optimizer-DryRun-<YYYYMMDD-HHMMSS>`: Created during dry-run preview. Reused as the tracking album if you start optimizing from the dry-run screen; otherwise deleted when you start a new dry run, start optimizing from the browser, or exit the app.
+- `Immich-Optimizer-InProgress-<YYYYMMDD-HHMMSS>`: Live tracking album updated as videos are replaced. Deleted automatically when the batch finishes with no failures, or when you discard the saved session. If a run is paused or has failures, the album is kept so you can resume or retry.
 
-> [!TIP]
-> **Album Cleanup:** Once you verify playback of your optimized videos in Immich, you can safely delete the tracking album. Deleting an album in Immich only deletes the album container—it does **not** delete the videos inside it or remove them from your personal albums.
+> [!NOTE]
+> Deleting an album in Immich only deletes the album container. It does **not** delete the videos inside it or remove them from your personal albums. Optimized videos can still be found later through the `immich-optimizer` tag when `exclude_optimized` is enabled.
 
 ### Note for Mobile Users: "Free Up Space"
 

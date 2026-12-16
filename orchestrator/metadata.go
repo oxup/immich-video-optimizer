@@ -8,19 +8,29 @@ import (
 
 	"immich-video-optimizer/immich"
 	"immich-video-optimizer/logger"
+	"immich-video-optimizer/state"
 )
 
-func (p *Pipeline) renameAlbumToCompleted(albumID string) {
+// deleteTrackingAlbum removes the temporary tracking album. Deleting an album
+// in Immich only removes the container, never the assets inside it.
+func (p *Pipeline) deleteTrackingAlbum(albumID string) {
 	client := p.Client()
 	if albumID == "" || client == nil {
 		return
 	}
-	timestamp := time.Now().Format("20060102-150405")
-	completedName := fmt.Sprintf("Immich-Optimizer-Completed-%s", timestamp)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := client.UpdateAlbumNameWithContext(ctx, albumID, completedName); err != nil {
-		logger.Error("Failed to rename tracking album %s to completed %s: %v", albumID, completedName, err)
+	if err := client.DeleteAlbumWithContext(ctx, albumID); err != nil {
+		logger.Error("Failed to delete tracking album %s: %v", albumID, err)
+	}
+}
+
+// finishSession deletes the tracking album and the resume state once every
+// video in the session has been processed without failures.
+func (p *Pipeline) finishSession(albumID string) {
+	p.deleteTrackingAlbum(albumID)
+	if err := state.ClearSession(p.scope()); err != nil {
+		logger.Error("Failed to clear session: %v", err)
 	}
 }
 

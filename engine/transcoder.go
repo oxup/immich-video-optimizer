@@ -32,11 +32,13 @@ type TranscodeOptions struct {
 
 // Progress represents the transcoding progress parsed from ffmpeg output
 type Progress struct {
-	Frame   int
-	FPS     float64
-	Time    string
-	Bitrate string
-	Speed   string
+	Frame      int
+	FPS        float64
+	Time       string
+	Bitrate    string
+	Speed      string
+	TotalSize  int64   // Bytes written to the output so far (0 if unknown)
+	OutTimeSec float64 // Encoded media time in seconds (0 if unknown)
 }
 
 type ProgressCallback func(p Progress)
@@ -696,6 +698,7 @@ func ScanFFmpegOutput(reader io.Reader, cb ProgressCallback) {
 
 	var current Progress
 	hasData := false
+	sawMicros := false
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -720,7 +723,24 @@ func ScanFFmpegOutput(reader io.Reader, cb ProgressCallback) {
 				}
 			case "out_time", "time":
 				current.Time = v
+				if !sawMicros {
+					if sec, ok := parseClockSeconds(v); ok {
+						current.OutTimeSec = sec
+					}
+				}
 				hasData = true
+			case "out_time_us", "out_time_ms":
+				// FFmpeg reports both keys in microseconds.
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+					current.OutTimeSec = float64(n) / 1e6
+					sawMicros = true
+					hasData = true
+				}
+			case "total_size":
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+					current.TotalSize = n
+					hasData = true
+				}
 			case "bitrate":
 				current.Bitrate = v
 				hasData = true
@@ -741,6 +761,21 @@ func ScanFFmpegOutput(reader io.Reader, cb ProgressCallback) {
 			}
 		}
 	}
+}
+
+// parseClockSeconds converts an FFmpeg "HH:MM:SS.ffffff" timestamp to seconds.
+func parseClockSeconds(v string) (float64, bool) {
+	parts := strings.Split(v, ":")
+	if len(parts) != 3 {
+		return 0, false
+	}
+	h, err1 := strconv.ParseFloat(parts[0], 64)
+	m, err2 := strconv.ParseFloat(parts[1], 64)
+	sec, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || sec < 0 {
+		return 0, false
+	}
+	return h*3600 + m*60 + sec, true
 }
 
 // Transcode executes ffmpeg to transcode a video.

@@ -21,6 +21,11 @@ const (
 	ThresholdModeDisabled = "Disabled"
 
 	DefaultThresholdMode = ThresholdModeScaled
+
+	// DefaultMinSavingsPercent is the smallest size reduction for which Size Guard accepts a re-encode.
+	// Below it, the generational quality loss is not worth the space saved.
+	DefaultMinSavingsPercent = 10
+	MaxMinSavingsPercent     = 90
 )
 
 type Config struct {
@@ -34,6 +39,7 @@ type Config struct {
 	Preset             string   `mapstructure:"preset"`
 	VideoQuality       int      `mapstructure:"video_quality"`
 	SizeGuard          bool     `mapstructure:"size_guard"`
+	MinSavingsPercent  int      `mapstructure:"min_savings_percent"`
 	SkipHEVC           bool     `mapstructure:"skip_hevc"`
 	ConcurrentEncoders int      `mapstructure:"concurrent_encoders"`
 	EnablePrefetch     bool     `mapstructure:"enable_prefetch"`
@@ -61,6 +67,7 @@ var AllConfigKeys = []string{
 	"preset",
 	"video_quality",
 	"size_guard",
+	"min_savings_percent",
 	"skip_hevc",
 	"concurrent_encoders",
 	"enable_prefetch",
@@ -225,6 +232,7 @@ func DefaultConfig() *Config {
 		VideoQuality:       6,
 		IncludeArchived:    true,
 		SizeGuard:          true,
+		MinSavingsPercent:  DefaultMinSavingsPercent,
 		SkipHEVC:           true,
 		ConcurrentEncoders: 1,
 		EnablePrefetch:     true,
@@ -284,6 +292,13 @@ func (c *Config) Normalize() bool {
 	}
 	if trimmedThreshold != c.SizeThreshold {
 		c.SizeThreshold = trimmedThreshold
+		changed = true
+	}
+	if c.MinSavingsPercent < 0 {
+		c.MinSavingsPercent = 0
+		changed = true
+	} else if c.MinSavingsPercent > MaxMinSavingsPercent {
+		c.MinSavingsPercent = MaxMinSavingsPercent
 		changed = true
 	}
 	if c.Resolution == "" {
@@ -376,6 +391,7 @@ func loadConfig(required bool) (*Config, error) {
 	v.SetDefault("preset", "Medium")
 	v.SetDefault("video_quality", 6)
 	v.SetDefault("size_guard", true)
+	v.SetDefault("min_savings_percent", DefaultMinSavingsPercent)
 	v.SetDefault("skip_hevc", true)
 	v.SetDefault("concurrent_encoders", 1)
 	v.SetDefault("enable_prefetch", true)
@@ -470,6 +486,7 @@ func SaveConfigToPath(cfg *Config, targetPath string) error {
 	v.Set("preset", cfg.Preset)
 	v.Set("video_quality", cfg.VideoQuality)
 	v.Set("size_guard", cfg.SizeGuard)
+	v.Set("min_savings_percent", cfg.MinSavingsPercent)
 	v.Set("skip_hevc", cfg.SkipHEVC)
 	v.Set("concurrent_encoders", cfg.ConcurrentEncoders)
 	v.Set("enable_prefetch", cfg.EnablePrefetch)

@@ -88,8 +88,8 @@ func (m *AppModel) viewSettings() string {
 		sgDesc := "OFF — The transcoded file will always replace the original, even if it is larger.\n" +
 			"       Use this only if you need a specific codec regardless of file size."
 		if m.cfg.SizeGuard {
-			sgDesc = "ON  — If the transcoded file ends up larger than the original, the replacement\n" +
-				"       is skipped and the original is kept untouched. Prevents accidental bloat."
+			sgDesc = fmt.Sprintf("ON  — Keeps the original unless the new file is at least %d%% smaller. Encoding\n"+
+				"       stops early once the output is projected to miss that target.", m.cfg.MinSavingsPercent)
 		}
 		writeRow(2,
 			"Size Guard:          ",

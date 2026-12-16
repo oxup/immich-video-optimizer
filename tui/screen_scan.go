@@ -42,7 +42,7 @@ func (m *AppModel) viewScanPrompt() string {
 	b.WriteString(fmt.Sprintf("  • Threshold:      %s\n", styles.Value.Render(threshDesc)))
 	b.WriteString(fmt.Sprintf("  • Resolution:     %s\n", styles.Value.Render(m.cfg.Resolution)))
 	b.WriteString(fmt.Sprintf("  • Video Quality:  %s\n", styles.Value.Render(fmt.Sprintf("Level %d (%s)", m.cfg.Quality(), m.cfg.QualityLabel()))))
-	sgText := "Enabled (skips replacement if transcoded is larger)"
+	sgText := fmt.Sprintf("Enabled (keeps original unless at least %d%% smaller)", m.cfg.MinSavingsPercent)
 	if !m.cfg.SizeGuard {
 		sgText = "Disabled"
 	}

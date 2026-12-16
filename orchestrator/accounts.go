@@ -147,6 +147,9 @@ func (p *Pipeline) ClearSession() error {
 	}
 	children := p.accounts()
 	if len(children) == 0 {
+		if sess, err := p.LoadSession(); err == nil && sess != nil {
+			p.deleteTrackingAlbum(sess.TrackingAlbumID)
+		}
 		return state.ClearSession(p.scope())
 	}
 	var errs []error

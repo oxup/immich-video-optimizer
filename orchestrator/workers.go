@@ -187,7 +187,7 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 				vtQuality := cfg.QualityVideoToolbox()
 				res := cfg.Resolution
 				customFlags := cfg.CustomFFmpegFlags
-				sizeGuard := cfg.SizeGuard
+				guard := newSizeGuard(cfg, item.Asset.GetSize(), item.Asset.DurationSeconds())
 				hasAudio, isAAC := engine.ProbeAudioStream(ctx, p.binaries.FFmpegPath, item.OrigPath)
 				opts := engine.TranscodeOptions{
 					Input:               item.OrigPath,
@@ -220,7 +220,17 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 					},
 				}
 
+				transcodeCtx, cancelTranscode := context.WithCancelCause(ctx)
+				var abortEstimate int64
+				var abortAtSec float64
 				onProgress := func(prog engine.Progress) {
+					if abortEstimate == 0 {
+						if est, abort := guard.shouldAbort(prog); abort {
+							abortEstimate = est
+							abortAtSec = prog.OutTimeSec
+							cancelTranscode(errSizeGuardAbort)
+						}
+					}
 					select {
 					case ch <- PipelineProgressMsg{
 						WorkerID:       wID,
@@ -231,10 +241,19 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 					}
 				}
 
-				if err := engine.Transcode(ctx, p.binaries.FFmpegPath, opts, onProgress); err != nil {
+				err := engine.Transcode(transcodeCtx, p.binaries.FFmpegPath, opts, onProgress)
+				abortedBySizeGuard := errors.Is(context.Cause(transcodeCtx), errSizeGuardAbort)
+				cancelTranscode(nil)
+				if err != nil {
 					item.Cleanup()
 					if ctx.Err() != nil {
 						logger.Debug("Transcode aborted for %s due to cancellation", item.Asset.OriginalFileName)
+						continue
+					}
+					if abortedBySizeGuard {
+						logger.Info("Size guard: aborted %s after %.0fs of %.0fs (projected %d bytes, allowed %d of original %d, min savings %d%%)",
+							item.Asset.OriginalFileName, abortAtSec, guard.durationSec, abortEstimate, guard.maxSize, guard.origSize, guard.minPercent)
+						p.skipForSizeGuard(ctx, client, optimizerTagID, sess, emit, wID, item, SkipReasonAbortedEarly, abortEstimate)
 						continue
 					}
 					logger.Error("Transcode failed for %s: %v", item.Asset.OriginalFileName, err)
@@ -293,20 +312,11 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 					continue
 				}
 
-				if sizeGuard && optStat.Size() >= item.Asset.GetSize() {
+				if reason := guard.rejectReason(optStat.Size()); reason != "" {
 					item.Cleanup()
-					logger.Info("Size guard: skipped %s (transcoded %d >= original %d bytes)", item.Asset.OriginalFileName, optStat.Size(), item.Asset.GetSize())
-					tagProcessedAsset(ctx, client, optimizerTagID, item.Asset.ID)
-					markSessionSkipped(sess, item.Asset.ID, "transcoded file larger")
-					emit(PipelineVideoCompleteMsg{
-						WorkerID:      wID,
-						VideoID:       item.Asset.ID,
-						VideoName:     item.Asset.OriginalFileName,
-						OriginalSize:  item.Asset.GetSize(),
-						OptimizedSize: optStat.Size(),
-						Skipped:       true,
-						SkipReason:    "transcoded file larger",
-					})
+					logger.Info("Size guard: skipped %s (%s: transcoded %d bytes, original %d bytes, min savings %d%%)",
+						item.Asset.OriginalFileName, reason, optStat.Size(), guard.origSize, guard.minPercent)
+					p.skipForSizeGuard(ctx, client, optimizerTagID, sess, emit, wID, item, reason, optStat.Size())
 					continue
 				}
 
@@ -330,6 +340,21 @@ func (p *Pipeline) startTranscoders(ctx context.Context, numEncoders int, transc
 			}
 		}(workerID)
 	}
+}
+
+// skipForSizeGuard keeps the original, tags it so future scans skip it, and reports the skip.
+func (p *Pipeline) skipForSizeGuard(ctx context.Context, client *immich.Client, optimizerTagID string, sess *state.Session, emit func(interface{}) bool, wID int, item *WorkItem, reason string, optimizedSize int64) {
+	tagProcessedAsset(ctx, client, optimizerTagID, item.Asset.ID)
+	markSessionSkipped(sess, item.Asset.ID, reason)
+	emit(PipelineVideoCompleteMsg{
+		WorkerID:      wID,
+		VideoID:       item.Asset.ID,
+		VideoName:     item.Asset.OriginalFileName,
+		OriginalSize:  item.Asset.GetSize(),
+		OptimizedSize: optimizedSize,
+		Skipped:       true,
+		SkipReason:    reason,
+	})
 }
 
 // runUploader processes the uploadQueue: uploads replacement assets, transfers metadata, deletes originals, and updates session state.

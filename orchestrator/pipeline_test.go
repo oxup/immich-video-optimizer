@@ -1075,7 +1075,7 @@ exit 0
 	mu.Unlock()
 }
 
-func TestPipeline_DryRunToOptimizationAlbumReuseAndRename(t *testing.T) {
+func TestPipeline_DryRunToOptimizationAlbumReuseAndCleanup(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 
@@ -1119,6 +1119,12 @@ func TestPipeline_DryRunToOptimizationAlbumReuseAndRename(t *testing.T) {
 			w.Write([]byte("fake video content"))
 			return
 		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/assets/") {
+			id := strings.TrimPrefix(r.URL.Path, "/api/assets/")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "type": "VIDEO"})
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/assets" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{"id": "new-asset-456"}`))
@@ -1133,17 +1139,7 @@ func TestPipeline_DryRunToOptimizationAlbumReuseAndRename(t *testing.T) {
 	defer ts.Close()
 
 	fakeFFmpeg := filepath.Join(tempHome, "fake_ffmpeg")
-	script := `#!/bin/sh
-if [ "$1" = "-i" ] || [ "$2" = "-i" ] || [ "$3" = "-i" ]; then
-    echo "Stream #0:0: Video: h264, 1920x1080"
-    # If output file specified, write a dummy file
-    last="${@: -1}"
-    if [ "$last" != "" ]; then
-        echo "fake transcoded" > "$last"
-    fi
-fi
-exit 0
-`
+	script := "#!/bin/sh\nfor arg do last_arg=\"$arg\"; done\necho 'small' > \"$last_arg\"\nexit 0\n"
 	_ = os.WriteFile(fakeFFmpeg, []byte(script), 0755)
 
 	fakeExifTool := filepath.Join(tempHome, "fake_exiftool")
@@ -1218,23 +1214,17 @@ exit 0
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Dry run album must NOT have been deleted
-	if len(deletedAlbums) != 0 {
-		t.Errorf("Expected dry run album NOT to be deleted, got deleted: %v", deletedAlbums)
-	}
 	// No second album should have been created (only the 1 from dry run)
 	if len(createdAlbums) != 1 {
 		t.Errorf("Expected only 1 album created total (dry-run reused), got %d: %v", len(createdAlbums), createdAlbums)
 	}
-	// Album must have been renamed to InProgress, and then Completed!
-	if len(renamedAlbums) != 2 {
-		t.Fatalf("Expected 2 renames (InProgress and Completed), got %d: %v", len(renamedAlbums), renamedAlbums)
+	// Dry-run album is reused as the InProgress tracking album
+	if len(renamedAlbums) != 1 || !strings.HasPrefix(renamedAlbums[0], "Immich-Optimizer-InProgress-") {
+		t.Fatalf("Expected 1 InProgress rename, got: %v", renamedAlbums)
 	}
-	if !strings.HasPrefix(renamedAlbums[0], "Immich-Optimizer-InProgress-") {
-		t.Errorf("Expected first rename to start with Immich-Optimizer-InProgress-, got: %s", renamedAlbums[0])
-	}
-	if !strings.HasPrefix(renamedAlbums[1], "Immich-Optimizer-Completed-") {
-		t.Errorf("Expected second rename to start with Immich-Optimizer-Completed-, got: %s", renamedAlbums[1])
+	// Tracking album is deleted once the batch finishes successfully
+	if len(deletedAlbums) != 1 || deletedAlbums[0] != "album-dryrun-123" {
+		t.Errorf("Expected tracking album to be deleted on completion, got deleted: %v", deletedAlbums)
 	}
 }
 
@@ -1244,6 +1234,7 @@ func TestPipeline_DirectRunAlbumLifecycle(t *testing.T) {
 
 	var createdAlbums []string
 	var renamedAlbums []string
+	var deletedAlbums []string
 	var mu sync.Mutex
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1257,6 +1248,11 @@ func TestPipeline_DirectRunAlbumLifecycle(t *testing.T) {
 			createdAlbums = append(createdAlbums, name)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(immich.Album{ID: "album-direct-123", AlbumName: name})
+			return
+		}
+		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/albums/") {
+			deletedAlbums = append(deletedAlbums, strings.TrimPrefix(r.URL.Path, "/api/albums/"))
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/albums/") {
@@ -1275,6 +1271,12 @@ func TestPipeline_DirectRunAlbumLifecycle(t *testing.T) {
 			w.Write([]byte("fake video content"))
 			return
 		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/assets/") {
+			id := strings.TrimPrefix(r.URL.Path, "/api/assets/")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "type": "VIDEO"})
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/assets" {
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{"id": "new-asset-direct"}`))
@@ -1289,16 +1291,7 @@ func TestPipeline_DirectRunAlbumLifecycle(t *testing.T) {
 	defer ts.Close()
 
 	fakeFFmpeg := filepath.Join(tempHome, "fake_ffmpeg")
-	script := `#!/bin/sh
-if [ "$1" = "-i" ] || [ "$2" = "-i" ] || [ "$3" = "-i" ]; then
-    echo "Stream #0:0: Video: h264, 1920x1080"
-    last="${@: -1}"
-    if [ "$last" != "" ]; then
-        echo "fake transcoded" > "$last"
-    fi
-fi
-exit 0
-`
+	script := "#!/bin/sh\nfor arg do last_arg=\"$arg\"; done\necho 'small' > \"$last_arg\"\nexit 0\n"
 	_ = os.WriteFile(fakeFFmpeg, []byte(script), 0755)
 
 	fakeExifTool := filepath.Join(tempHome, "fake_exiftool")
@@ -1355,9 +1348,12 @@ exit 0
 	if len(createdAlbums) != 1 || !strings.HasPrefix(createdAlbums[0], "Immich-Optimizer-InProgress-") {
 		t.Fatalf("Expected 1 InProgress album created, got: %v", createdAlbums)
 	}
-	// On completion, renamed to Completed
-	if len(renamedAlbums) != 1 || !strings.HasPrefix(renamedAlbums[0], "Immich-Optimizer-Completed-") {
-		t.Fatalf("Expected 1 Completed album rename, got: %v", renamedAlbums)
+	if len(renamedAlbums) != 0 {
+		t.Errorf("Expected no album renames, got: %v", renamedAlbums)
+	}
+	// On completion, the temporary tracking album is deleted
+	if len(deletedAlbums) != 1 || deletedAlbums[0] != "album-direct-123" {
+		t.Fatalf("Expected tracking album to be deleted on completion, got: %v", deletedAlbums)
 	}
 }
 
